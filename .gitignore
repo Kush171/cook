@@ -1,0 +1,27 @@
+# dependencies
+node_modules/
+
+# builds
+.next/
+out/
+build/
+
+# env files — NEVER commit secrets
+.env
+.env.*
+!.env.example
+
+# data — local JSON-file fallback store (dev only)
+data/app-store.json
+
+# logs
+*.log
+npm-debug.log*
+
+# OS / editor
+.DS_Store
+Thumbs.db
+*.swp
+
+# typescript build info
+*.tsbuildinfo
