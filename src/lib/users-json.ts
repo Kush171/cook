@@ -20,6 +20,7 @@ export async function createUser(input: {
       passwordHash: input.passwordHash,
       googleSub: input.googleSub,
       avatarUrl: input.avatarUrl ?? null,
+      emailVerifiedAt: null,
       createdAt: new Date().toISOString(),
     };
     data.users.push(user);
@@ -52,10 +53,19 @@ export async function findOrCreateGoogleUser(input: {
       passwordHash: null,
       googleSub: input.googleSub,
       avatarUrl: input.avatarUrl ?? null,
+      emailVerifiedAt: null,
       createdAt: new Date().toISOString(),
     };
     data.users.push(user);
     return user;
+  });
+}
+
+export async function updatePasswordHash(email: string, passwordHash: string): Promise<void> {
+  const normalized = email.trim().toLowerCase();
+  return mutate((data) => {
+    const user = data.users.find((item) => item.email === normalized);
+    if (user) user.passwordHash = passwordHash;
   });
 }
 

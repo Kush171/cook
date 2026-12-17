@@ -7,7 +7,7 @@
 - [ ] Разархивировать проект в отдельную папку (не в `node_modules`). Путь — например, `C:\prostaya-pishcha`.
 - [ ] Открыть терминал в папке проекта.
 - [ ] `npm install` (ставит зависимости, ~1-2 мин).
-- [ ] `cp .env.example .env` и заполнить `DATABASE_URL` (Neon pooled) и `SESSION_SECRET` (сгенерировать: `openssl rand -hex 32`, или в PowerShell: `[Convert]::ToHexString((1..32 | % {Get-Random -Maximum 256}))`).
+- [ ] `cp .env.example .env` и заполнить `DATABASE_URL` (Neon pooled) и `SESSION_SECRET` (сгенерировать: `openssl rand -hex 32`, или в PowerShell: `(1..32 | ForEach-Object { "{0:x2}" -f (Get-Random -Maximum 256) }) -join ""`).
 
 ## B. База данных (первый запуск с Neon)
 
@@ -41,6 +41,13 @@
       - [ ] Главная открывается
       - [ ] `/register` → создать аккаунт
       - [ ] В Neon проверить строку в таблице `users`
+
+## F-1. Восстановление пароля (email-код)
+
+- [x] `/forgot-password` — страница сброса пароля
+- [x] `POST /api/auth/request-password-reset` — запрос и отправка кода (не раскрывает существование аккаунта)
+- [x] `POST /api/auth/reset-password` — подтверждение кода + установка нового пароля
+- [ ] После деплоя — проверить: написать email → письмо с кодом → код → новый пароль → вход
 
 ## F. (Опционально) Google-вход — следующий шаг
 

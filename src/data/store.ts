@@ -113,6 +113,17 @@ export type StoredUser = {
   passwordHash: string | null;
   googleSub: string | null;
   avatarUrl: string | null;
+  emailVerifiedAt?: string | null;
+  createdAt: string;
+};
+
+export type StoredEmailVerification = {
+  id: number;
+  email: string;
+  code: string;
+  purpose: "verify" | "reset";
+  attempts: number;
+  expiresAt: string;
   createdAt: string;
 };
 
@@ -149,11 +160,13 @@ export type StoreData = {
   waterLogs: StoredWaterLog[];
   profiles: StoredProfile[];
   users: StoredUser[];
+  emailVerifications: StoredEmailVerification[];
   counters: Record<string, number>;
 };
 
 const EMPTY: StoreData = {
   ingredients: [],
+  emailVerifications: [],
   recipes: [],
   recipeIngredients: [],
   diaryEntries: [],
@@ -182,6 +195,9 @@ function readFromDisk(): StoreData {
       recipeIngredients: Array.isArray(parsed.recipeIngredients) ? parsed.recipeIngredients : [],
       diaryEntries: Array.isArray(parsed.diaryEntries) ? parsed.diaryEntries : [],
       priceCatalog: Array.isArray(parsed.priceCatalog) ? parsed.priceCatalog : [],
+      emailVerifications: Array.isArray(parsed.emailVerifications)
+        ? parsed.emailVerifications.map((item) => ({ ...item, purpose: item.purpose === "reset" ? "reset" as const : "verify" as const }))
+        : [],
       mealPlans: Array.isArray(parsed.mealPlans) ? parsed.mealPlans : [],
       pantryItems: Array.isArray(parsed.pantryItems) ? parsed.pantryItems : [],
       weightLogs: Array.isArray(parsed.weightLogs) ? parsed.weightLogs : [],

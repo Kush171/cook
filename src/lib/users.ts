@@ -1,6 +1,11 @@
 import { usePostgres } from "@/data/backend";
 import type { StoredUser } from "@/data/store";
 
+export async function updatePasswordHash(email: string, passwordHash: string): Promise<void> {
+  if (usePostgres()) return (await import("./pg/users")).updatePasswordHash(email, passwordHash);
+  return (await import("./users-json")).updatePasswordHash(email, passwordHash);
+}
+
 export async function findUserByEmail(email: string): Promise<StoredUser | null> {
   if (usePostgres()) return (await import("./pg/users")).findUserByEmail(email);
   return (await import("./users-json")).findUserByEmail(email);

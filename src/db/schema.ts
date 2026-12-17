@@ -223,7 +223,20 @@ export const users = pgTable("users", {
   passwordHash: text("password_hash"),
   googleSub: text("google_sub").unique(),
   avatarUrl: text("avatar_url"),
+  emailVerifiedAt: timestamp("email_verified_at", { withTimezone: true }),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 });
 
 export type UserRow = typeof users.$inferSelect;
+
+export const emailVerifications = pgTable("email_verifications", {
+  id: serial("id").primaryKey(),
+  email: text("email").notNull().unique(),
+  code: text("code").notNull(),
+  purpose: text("purpose").notNull().default("verify"),
+  attempts: integer("attempts").notNull().default(0),
+  expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+export type EmailVerificationRow = typeof emailVerifications.$inferSelect;

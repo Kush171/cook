@@ -10,6 +10,7 @@ const toStored = (row: typeof users.$inferSelect): StoredUser => ({
   passwordHash: row.passwordHash,
   googleSub: row.googleSub,
   avatarUrl: row.avatarUrl,
+  emailVerifiedAt: row.emailVerifiedAt ? row.emailVerifiedAt.toISOString() : null,
   createdAt: row.createdAt.toISOString(),
 });
 
@@ -76,6 +77,11 @@ export async function findOrCreateGoogleUser(input: {
     })
     .returning();
   return row ? toStored(row) : null;
+}
+
+export async function updatePasswordHash(email: string, passwordHash: string): Promise<void> {
+  const normalized = email.trim().toLowerCase();
+  await db.update(users).set({ passwordHash }).where(eq(users.email, normalized));
 }
 
 export async function findUserByEmail(email: string): Promise<StoredUser | null> {
