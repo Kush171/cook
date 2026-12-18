@@ -45,7 +45,7 @@ export default async function SettingsPage() {
         }}
         user={
           user
-            ? { name: user.name, email: user.email, avatarUrl: user.avatarUrl }
+            ? { name: user.name, email: user.email, avatarUrl: user.avatarUrl, emailVerifiedAt: user.emailVerifiedAt ?? null }
             : null
         }
         backend={databaseUrlHint()}

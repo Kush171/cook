@@ -41,6 +41,7 @@ export default function AuthForm({ mode }: Props) {
   const [message, setMessage] = useState<string | null>(null);
   const [pendingEmail, setPendingEmail] = useState<string | null>(null);
   const [code, setCode] = useState("");
+  const [resendCooldown, setResendCooldown] = useState(false);
 
   const submit = async (event: React.FormEvent) => {
     event.preventDefault();
@@ -98,6 +99,29 @@ export default function AuthForm({ mode }: Props) {
     }
   };
 
+  const resendCode = async () => {
+    setMessage(null);
+    setBusy(true);
+    setResendCooldown(false);
+    try {
+      const response = await fetch("/api/auth/resend-verification", { method: "POST" });
+      const data = (await response.json()) as { error?: string; sent?: boolean; cooldown?: boolean; alreadyVerified?: boolean };
+      if (!response.ok) throw new Error(data.error ?? "Не удалось отправить письмо.");
+      if (data.cooldown) {
+        setResendCooldown(true);
+        setMessage("Письмо уже отправлено — подождите минуту.");
+      } else if (data.alreadyVerified) {
+        setMessage("Почта уже подтверждена.");
+      } else {
+        setMessage("Код отправлен на вашу почту.");
+      }
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "Ошибка. Попробуйте ещё раз.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
   // ── Экран «Подтвердите почту» ─────────────────────────────────────────
   if (pendingEmail) {
     return (
@@ -141,9 +165,19 @@ export default function AuthForm({ mode }: Props) {
           <button type="submit" disabled={busy || code.length !== 6} className="btn-primary w-full text-[14px]">
             {busy ? "Подтверждение…" : "Подтвердить почту"}
           </button>
-          <p className="text-center text-[11.5px] text-muted">
-            Письмо не пришло? Проверьте спам и папку «Нежелательная».
-          </p>
+          <div className="text-center">
+            <button
+              type="button"
+              onClick={resendCode}
+              disabled={busy || resendCooldown}
+              className="text-[12px] font-semibold text-moss underline underline-offset-2 transition-opacity disabled:opacity-50"
+            >
+              {busy ? "Отправка…" : "Отправить код заново"}
+            </button>
+            <p className="mt-1.5 text-[11px] text-muted">
+              Письмо не пришло? Проверьте спам и папку «Нежелательная».
+            </p>
+          </div>
         </form>
         <Link href="/register" onClick={() => setPendingEmail(null)} className="block text-center text-[12px] font-semibold text-moss">
           ← Войти заново

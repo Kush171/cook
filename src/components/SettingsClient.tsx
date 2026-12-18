@@ -14,6 +14,7 @@ type CurrentUser = {
   name: string;
   email: string;
   avatarUrl: string | null;
+  emailVerifiedAt: string | null;
 } | null;
 
 type Props = {
@@ -79,6 +80,101 @@ const initials = (name: string) =>
     .join("")
     .toUpperCase()
     .slice(0, 2) || "?";
+
+function EmailVerificationCard({ userEmail }: { userEmail: string }) {
+  const router = useRouter();
+  const [code, setCode] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState<string | null>(null);
+  const [cooldown, setCooldown] = useState(false);
+
+  const resend = async () => {
+    setMessage(null);
+    setBusy(true);
+    setCooldown(false);
+    try {
+      const response = await fetch("/api/auth/resend-verification", { method: "POST" });
+      const data = (await response.json()) as { error?: string; sent?: boolean; cooldown?: boolean; alreadyVerified?: boolean };
+      if (!response.ok) throw new Error(data.error ?? "Не удалось отправить письмо.");
+      if (data.cooldown) {
+        setCooldown(true);
+        setMessage("Письмо уже отправлено — подождите минуту.");
+      } else if (data.alreadyVerified) {
+        setMessage("Почта уже подтверждена.");
+        router.refresh();
+      } else {
+        setMessage("Код отправлен. Проверьте почту и введите его ниже.");
+      }
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "Ошибка. Попробуйте ещё раз.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const confirm = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (code.length !== 6) return;
+    setMessage(null);
+    setBusy(true);
+    try {
+      const response = await fetch("/api/auth/verify-email", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email: userEmail, code: code.trim() }),
+      });
+      const data = (await response.json()) as { error?: string; verified?: boolean };
+      if (!response.ok) throw new Error(data.error ?? "Не удалось подтвердить почту.");
+      setCode("");
+      setMessage("Почта подтверждена — спасибо!");
+      router.refresh();
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "Ошибка. Попробуйте ещё раз.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="mt-3 rounded-2xl border border-line bg-[#faf7ee] p-3">
+      <p className="text-[12px] font-semibold text-clay">Почта не подтверждена</p>
+      <p className="mt-1 text-[11px] leading-snug text-muted">
+        На <span className="font-semibold">{userEmail}</span> отправится 6-значный код.
+      </p>
+      <form onSubmit={confirm} className="mt-2 flex items-center gap-2">
+        <input
+          value={code}
+          onChange={(e) => setCode(e.target.value.replace(/\D/g, "").slice(0, 6))}
+          placeholder="123456"
+          inputMode="numeric"
+          autoComplete="one-time-code"
+          maxLength={6}
+          pattern="[0-9]{6}"
+          className="field py-1.5 font-mono text-center text-[15px] tracking-[0.3em]"
+        />
+        <button
+          type="submit"
+          disabled={busy || code.length !== 6}
+          className="shrink-0 rounded-full bg-moss px-3 py-2 text-[11.5px] font-semibold text-[#fbfaf2] transition-transform active:scale-[0.97] disabled:opacity-50"
+        >
+          Подтвердить
+        </button>
+      </form>
+      <div className="mt-2 flex items-center justify-between gap-2">
+        <button
+          type="button"
+          onClick={resend}
+          disabled={busy}
+          className="text-[11px] font-semibold text-moss underline underline-offset-2 transition-opacity disabled:opacity-50"
+        >
+          {busy ? "Отправка…" : "Отправить код заново"}
+        </button>
+        {cooldown ? <span className="text-[10.5px] text-muted">не чаще раза в минуту</span> : null}
+      </div>
+      {message ? <p role="alert" className="mt-2 text-[11.5px] leading-snug text-ink">{message}</p> : null}
+    </div>
+  );
+}
 
 export default function SettingsClient({ initial, user, backend, displayName }: Props) {
   const router = useRouter();
@@ -274,17 +370,20 @@ export default function SettingsClient({ initial, user, backend, displayName }: 
               <span className="rounded-full bg-[#efece0] px-2.5 py-1 text-[10.5px] font-semibold text-muted">{backend}</span>
             </div>
             {user ? (
-              <div className="mt-3 flex items-center gap-3 rounded-2xl border border-line bg-[#faf7ee] p-3">
-                <span className="grid h-10 w-10 shrink-0 place-items-center rounded-full bg-moss-soft text-[13px] font-bold text-moss" aria-hidden>
-                  {initials(user.name)}
-                </span>
-                <div className="min-w-0 flex-1">
-                  <p className="truncate text-[13.5px] font-semibold text-ink">{user.name}</p>
-                  <p className="truncate text-[11.5px] text-muted">{user.email}</p>
+              <div>
+                <div className="mt-3 flex items-center gap-3 rounded-2xl border border-line bg-[#faf7ee] p-3">
+                  <span className="grid h-10 w-10 shrink-0 place-items-center rounded-full bg-moss-soft text-[13px] font-bold text-moss" aria-hidden>
+                    {initials(user.name)}
+                  </span>
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate text-[13.5px] font-semibold text-ink">{user.name}</p>
+                    <p className="truncate text-[11.5px] text-muted">{user.email}</p>
+                  </div>
+                  <Link href="/profile" className="shrink-0 rounded-full bg-moss px-3 py-1.5 text-[11px] font-semibold text-[#fbfaf2]">
+                    Профиль →
+                  </Link>
                 </div>
-                <Link href="/profile" className="shrink-0 rounded-full bg-moss px-3 py-1.5 text-[11px] font-semibold text-[#fbfaf2]">
-                  Профиль →
-                </Link>
+                {!user.emailVerifiedAt ? <EmailVerificationCard userEmail={user.email} /> : null}
               </div>
             ) : (
               <div className="mt-3 space-y-3">
