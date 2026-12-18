@@ -1,0 +1,1971 @@
+diff --git a/.env.example b/.env.example
+index 81d869f..aa86ec6 100644
+--- a/.env.example
++++ b/.env.example
+@@ -10,6 +10,14 @@
+ # на локальном JSON-файле (режим предпросмотра, не для продакшена).
+ DATABASE_URL=
+ 
++# ─── Direct-соединение для миграций (drizzle-kit migrate / push) ──────────
++# Логика приложения (Vercel) использует только DATABASE_URL (pooled).
++# Миграции ЗАПРЕЩЕНЫ через pooled (pgbouncer) — возьмите direct-строку
++# в Neon Console → Connect → отключите «Connection pooling».
++# Пример (НЕ включать секреты в документацию):
++#   DATABASE_DIRECT_URL=postgresql://user:password@ep-xxxx.region.aws.neon.tech/neondb?sslmode=require
++DATABASE_DIRECT_URL=
++
+ # ─── Секреты сессий ───────────────────────────────────────────────────────
+ # КРИТИЧНО для продакшена: приложение не подпишет сессию без него.
+ # Сгенерируйте: openssl rand -hex 32
+diff --git a/README.md b/README.md
+index 6587644..0774f2b 100644
+--- a/README.md
++++ b/README.md
+@@ -64,3 +64,13 @@ npm run build
+ ## Чек-лист
+ 
+ См. `CHECKLIST.md` — полный путь от архива до Vercel.
++
++## Per-user слой данных (требует миграции)
++
++С 12.2026 все личные данные (профиль, план питания, вода, вес, кладовка, дневник) привязаны к аккаунту. Каталог рецептов, ингредиентов и цен остаётся общим (shared catalog).
++
++Миграция `drizzle/0003_per-user-data.sql` добавляет колонку `user_id`, бэкфиллит существующие shared-строки владельцу (владелец — `kushnarev.sermon@gmail.com`, Александр Кушарев — id 2) и накладывает per-user уникальные ограничения. Перед применением **обязательно сделай бэкап** (Neon snapshot или `pg_dump`).
++
++Порядок: `npx drizzle-kit migrate` с твоей машины → проверка `SELECT count(*) FROM <таблица> WHERE user_id IS NULL;` → деплой. Не деплой без миграции — страницы упадут с ошибкой колонки `user_id`.
++
++Пользователи, зарегистрированные после миграции, получают свежий профиль с именем из аккаунта при первом входе — без данных других аккаунтов.
+diff --git a/src/app/api/diary/[id]/route.ts b/src/app/api/diary/[id]/route.ts
+index ad0dea8..183c5a6 100644
+--- a/src/app/api/diary/[id]/route.ts
++++ b/src/app/api/diary/[id]/route.ts
+@@ -1,13 +1,16 @@
+ import { deleteDiaryEntry } from "@/lib/queries";
++import { apiSessionUserId, unauthorizedResponse } from "@/lib/session";
+ 
+ export const dynamic = "force-dynamic";
+ 
+ export async function DELETE(_request: Request, context: { params: Promise<{ id: string }> }) {
++  const userId = await apiSessionUserId();
++  if (!userId) return unauthorizedResponse();
+   const { id } = await context.params;
+   const entryId = Number(id);
+   if (!Number.isFinite(entryId)) {
+     return Response.json({ error: "Некорректный id записи." }, { status: 400 });
+   }
+-  await deleteDiaryEntry(entryId);
++  await deleteDiaryEntry(userId, entryId);
+   return Response.json({ ok: true });
+ }
+diff --git a/src/app/api/diary/route.ts b/src/app/api/diary/route.ts
+index 7f14575..ca3496a 100644
+--- a/src/app/api/diary/route.ts
++++ b/src/app/api/diary/route.ts
+@@ -1,18 +1,23 @@
+ import { MEALS } from "@/lib/constants";
+ import { getDiaryEntries, createDiaryEntry, getRecipeById } from "@/lib/queries";
++import { apiSessionUserId, unauthorizedResponse } from "@/lib/session";
+ 
+ export const dynamic = "force-dynamic";
+ 
+ const round1 = (value: number) => Math.round((Number(value) || 0) * 10) / 10;
+ 
+ export async function GET(request: Request) {
++  const userId = await apiSessionUserId();
++  if (!userId) return unauthorizedResponse();
+   const url = new URL(request.url);
+   const date = url.searchParams.get("date") ?? new Date().toISOString().slice(0, 10);
+-  const entries = await getDiaryEntries(date);
++  const entries = await getDiaryEntries(userId, date);
+   return Response.json({ entries });
+ }
+ 
+ export async function POST(request: Request) {
++  const userId = await apiSessionUserId();
++  if (!userId) return unauthorizedResponse();
+   let body: {
+     entryDate?: string;
+     meal?: string;
+@@ -57,7 +62,7 @@ export async function POST(request: Request) {
+   }
+   const eatenAt =
+     typeof body.eatenAt === "string" && /^\d{2}:\d{2}$/.test(body.eatenAt) ? body.eatenAt : null;
+-  const result = await createDiaryEntry({
++  const result = await createDiaryEntry(userId, {
+     entryDate,
+     meal,
+     eatenAt,
+diff --git a/src/app/api/pantry/route.ts b/src/app/api/pantry/route.ts
+index 7c53531..afc819c 100644
+--- a/src/app/api/pantry/route.ts
++++ b/src/app/api/pantry/route.ts
+@@ -1,13 +1,18 @@
+ import { addPantryMany, getPantry, togglePantry } from "@/lib/queries";
++import { apiSessionUserId, unauthorizedResponse } from "@/lib/session";
+ 
+ export const dynamic = "force-dynamic";
+ 
+ export async function GET() {
+-  const pantry = await getPantry();
++  const userId = await apiSessionUserId();
++  if (!userId) return unauthorizedResponse();
++  const pantry = await getPantry(userId);
+   return Response.json({ pantry });
+ }
+ 
+ export async function POST(request: Request) {
++  const userId = await apiSessionUserId();
++  if (!userId) return unauthorizedResponse();
+   let body: { ingredientId?: number; amountG?: number | null; addMany?: number[] };
+   try {
+     body = await request.json();
+@@ -16,7 +21,7 @@ export async function POST(request: Request) {
+   }
+   if (Array.isArray(body.addMany)) {
+     const ids = body.addMany.map(Number).filter((id) => Number.isFinite(id) && id > 0);
+-    await addPantryMany(ids);
++    await addPantryMany(userId, ids);
+     return Response.json({ ok: true, added: ids.length });
+   }
+   const ingredientId = Number(body.ingredientId);
+@@ -27,6 +32,6 @@ export async function POST(request: Request) {
+     body.amountG === null || body.amountG === undefined || Number(body.amountG) <= 0
+       ? null
+       : Number(body.amountG);
+-  const result = await togglePantry(ingredientId, amount);
++  const result = await togglePantry(userId, ingredientId, amount);
+   return Response.json({ ok: true, active: result.active });
+ }
+diff --git a/src/app/api/plan/generate/route.ts b/src/app/api/plan/generate/route.ts
+index 9cbc94b..8e89cc2 100644
+--- a/src/app/api/plan/generate/route.ts
++++ b/src/app/api/plan/generate/route.ts
+@@ -1,12 +1,15 @@
+ import { computeTargets } from "@/lib/nutrition";
+ import { buildWeekPlan } from "@/lib/plan";
+ import { getCatalog, getProfile, replacePlan } from "@/lib/queries";
++import { apiSessionUserId, unauthorizedResponse } from "@/lib/session";
+ import { dedupeRecipes } from "@/lib/dedupe";
+ import { isISODate, shiftISODate, todayISO } from "@/lib/date";
+ 
+ export const dynamic = "force-dynamic";
+ 
+ export async function POST(request: Request) {
++  const userId = await apiSessionUserId();
++  if (!userId) return unauthorizedResponse();
+   let body: { start?: string } = {};
+   try {
+     body = (await request.json()) as { start?: string };
+@@ -15,7 +18,7 @@ export async function POST(request: Request) {
+   }
+   const start = isISODate(body.start) ? body.start : todayISO();
+   const end = shiftISODate(start, 6);
+-  const [catalogRaw, profile] = await Promise.all([getCatalog(), getProfile()]);
++  const [catalogRaw, profile] = await Promise.all([getCatalog(), getProfile(userId)]);
+   const catalog = dedupeRecipes(catalogRaw);
+   if (catalog.length === 0) {
+     return Response.json({ error: "Каталог рецептов пуст." }, { status: 400 });
+@@ -27,6 +30,6 @@ export async function POST(request: Request) {
+   if (rows.length === 0) {
+     return Response.json({ error: "Не удалось составить план." }, { status: 400 });
+   }
+-  await replacePlan(rows, start, end);
++  await replacePlan(userId, rows, start, end);
+   return Response.json({ ok: true, start, end, meals: rows.length });
+ }
+diff --git a/src/app/api/plan/route.ts b/src/app/api/plan/route.ts
+index 44ebf91..7bb6519 100644
+--- a/src/app/api/plan/route.ts
++++ b/src/app/api/plan/route.ts
+@@ -1,10 +1,13 @@
+ import { isISODate, shiftISODate, todayISO } from "@/lib/date";
+ import { PLAN_SLOTS } from "@/lib/plan";
+ import { setPlanCell } from "@/lib/queries";
++import { apiSessionUserId, unauthorizedResponse } from "@/lib/session";
+ 
+ export const dynamic = "force-dynamic";
+ 
+ export async function PUT(request: Request) {
++  const userId = await apiSessionUserId();
++  if (!userId) return unauthorizedResponse();
+   let body: { date?: string; slot?: string; recipeId?: number | null; servings?: number };
+   try {
+     body = await request.json();
+@@ -20,7 +23,7 @@ export async function PUT(request: Request) {
+   if (date < shiftISODate(todayISO(), -365) || date > shiftISODate(todayISO(), 365)) {
+     return Response.json({ error: "Дата вне допустимого диапазона." }, { status: 400 });
+   }
+-  const result = await setPlanCell({ date, slot, recipeId, servings: body.servings });
++  const result = await setPlanCell(userId, { date, slot, recipeId, servings: body.servings });
+   if (!result.ok) {
+     return Response.json({ error: result.error }, { status: 400 });
+   }
+diff --git a/src/app/api/profile/route.ts b/src/app/api/profile/route.ts
+index fb5f9c3..2532908 100644
+--- a/src/app/api/profile/route.ts
++++ b/src/app/api/profile/route.ts
+@@ -1,12 +1,15 @@
+-import { getProfile, saveProfile, getProfileRow } from "@/lib/queries";
++import { getProfile, saveProfile } from "@/lib/queries";
+ import { DEFAULT_KITCHEN_TOOLS } from "@/lib/equipment";
++import { apiSessionUserId, unauthorizedResponse } from "@/lib/session";
+ 
+ export const dynamic = "force-dynamic";
+ 
+ const clamp = (value: number, min: number, max: number) => Math.min(Math.max(value, min), max);
+ 
+ export async function GET() {
+-  const profile = await getProfile();
++  const userId = await apiSessionUserId();
++  if (!userId) return unauthorizedResponse();
++  const profile = await getProfile(userId);
+   return Response.json({ profile });
+ }
+ 
+@@ -34,8 +37,10 @@ export async function PUT(request: Request) {
+   } catch {
+     return Response.json({ error: "Некорректный JSON." }, { status: 400 });
+   }
+-  const profile = await getProfile();
+-  const updates: Parameters<typeof saveProfile>[0] = {
++  const userId = await apiSessionUserId();
++  if (!userId) return unauthorizedResponse();
++  const profile = await getProfile(userId);
++  const updates: Parameters<typeof saveProfile>[1] = {
+     name: (body.name ?? profile.name).trim().slice(0, 60) || "Хозяин кухни",
+     sex: body.sex === "male" ? "male" : "female",
+     age: Math.round(clamp(Number(body.age) || profile.age, 12, 100)),
+@@ -77,6 +82,6 @@ export async function PUT(request: Request) {
+           }))
+       : profile.customKitchenTools,
+   };
+-  await saveProfile(updates);
++  await saveProfile(userId, updates);
+   return Response.json({ ok: true });
+ }
+diff --git a/src/app/api/water/route.ts b/src/app/api/water/route.ts
+index 5ba0ab3..a0ebfb5 100644
+--- a/src/app/api/water/route.ts
++++ b/src/app/api/water/route.ts
+@@ -1,16 +1,21 @@
+ import { isISODate, todayISO } from "@/lib/date";
+ import { getWater, setWater } from "@/lib/queries";
++import { apiSessionUserId, unauthorizedResponse } from "@/lib/session";
+ 
+ export const dynamic = "force-dynamic";
+ 
+ export async function GET(request: Request) {
++  const userId = await apiSessionUserId();
++  if (!userId) return unauthorizedResponse();
+   const url = new URL(request.url);
+   const date = isISODate(url.searchParams.get("date")) ? (url.searchParams.get("date") as string) : todayISO();
+-  const glasses = await getWater(date);
++  const glasses = await getWater(userId, date);
+   return Response.json({ date, glasses });
+ }
+ 
+ export async function PUT(request: Request) {
++  const userId = await apiSessionUserId();
++  if (!userId) return unauthorizedResponse();
+   let body: { date?: string; glasses?: number; delta?: number };
+   try {
+     body = await request.json();
+@@ -18,9 +23,9 @@ export async function PUT(request: Request) {
+     return Response.json({ error: "Некорректный JSON." }, { status: 400 });
+   }
+   const date = isISODate(body.date) ? body.date : todayISO();
+-  const current = await getWater(date);
++  const current = await getWater(userId, date);
+   const next =
+     typeof body.delta === "number" ? current + Math.round(body.delta) : Number(body.glasses) || 0;
+-  const glasses = await setWater(date, next);
++  const glasses = await setWater(userId, date, next);
+   return Response.json({ ok: true, date, glasses });
+ }
+diff --git a/src/app/api/weight/route.ts b/src/app/api/weight/route.ts
+index d088475..6e75081 100644
+--- a/src/app/api/weight/route.ts
++++ b/src/app/api/weight/route.ts
+@@ -1,9 +1,12 @@
+ import { logWeight } from "@/lib/queries";
++import { apiSessionUserId, unauthorizedResponse } from "@/lib/session";
+ import { isISODate, todayISO } from "@/lib/date";
+ 
+ export const dynamic = "force-dynamic";
+ 
+ export async function POST(request: Request) {
++  const userId = await apiSessionUserId();
++  if (!userId) return unauthorizedResponse();
+   let body: { logDate?: string; weightKg?: number };
+   try {
+     body = await request.json();
+@@ -15,6 +18,6 @@ export async function POST(request: Request) {
+     return Response.json({ error: "Укажите реальный вес, кг." }, { status: 400 });
+   }
+   const date = isISODate(body.logDate) ? body.logDate : todayISO();
+-  await logWeight(date, Math.round(weight * 10) / 10);
++  await logWeight(userId, date, Math.round(weight * 10) / 10);
+   return Response.json({ ok: true, date, weightKg: weight });
+ }
+diff --git a/src/app/budget/page.tsx b/src/app/budget/page.tsx
+index 3ba64f4..e7c4784 100644
+--- a/src/app/budget/page.tsx
++++ b/src/app/budget/page.tsx
+@@ -2,12 +2,14 @@ import BudgetClient from "@/components/BudgetClient";
+ import { KosherNote } from "@/components/ui";
+ import { recipeCost } from "@/lib/budget";
+ import { getCatalog, getProfile } from "@/lib/queries";
++import { requireSessionUserId } from "@/lib/session";
+ import { todayISO } from "@/lib/date";
+ 
+ export const dynamic = "force-dynamic";
+ 
+ export default async function BudgetPage() {
+-  const [catalog, profile] = await Promise.all([getCatalog(), getProfile()]);
++  const userId = await requireSessionUserId();
++  const [catalog, profile] = await Promise.all([getCatalog(), getProfile(userId)]);
+   const summaries = catalog
+     .map(recipeCost)
+     .filter((s) => s.perServingKcal > 0 && s.perServingCost >= 0);
+diff --git a/src/app/diary/page.tsx b/src/app/diary/page.tsx
+index dc13cbc..1f89f75 100644
+--- a/src/app/diary/page.tsx
++++ b/src/app/diary/page.tsx
+@@ -4,6 +4,7 @@ import { dedupeRecipes } from "@/lib/dedupe";
+ import { computeTargets } from "@/lib/nutrition";
+ import { dietAdvice, recommendRecipes, sumEntries } from "@/lib/recommend";
+ import { getCatalog, getComparisons, getDiaryEntries, getIngredientsList, getProfile, getWater } from "@/lib/queries";
++import { requireSessionUserId } from "@/lib/session";
+ import { isISODate, todayISO } from "@/lib/date";
+ import { adventistCounsels } from "@/lib/white";
+ import { quoteOfTheDay } from "@/lib/quotes";
+@@ -16,16 +17,17 @@ export default async function DiaryPage({
+ }: {
+   searchParams: Promise<{ date?: string }>;
+ }) {
++  const userId = await requireSessionUserId();
+   const params = await searchParams;
+   const date = isISODate(params.date) ? params.date : todayISO();
+ 
+   const [entries, profile, catalogRaw, ingredients, comparisons, water] = await Promise.all([
+-    getDiaryEntries(date),
+-    getProfile(),
++    getDiaryEntries(userId, date),
++    getProfile(userId),
+     getCatalog(),
+     getIngredientsList(),
+     getComparisons(),
+-    getWater(date),
++    getWater(userId, date),
+   ]);
+   const catalog = dedupeRecipes(catalogRaw);
+   const comparisonById = new Map(comparisons.map((comparison) => [comparison.ingredientId, comparison]));
+diff --git a/src/app/page.tsx b/src/app/page.tsx
+index d4ed64e..87873d1 100644
+--- a/src/app/page.tsx
++++ b/src/app/page.tsx
+@@ -10,6 +10,7 @@ import {
+   getProfile,
+   getWater,
+ } from "@/lib/queries";
++import { requireSessionUserId } from "@/lib/session";
+ import { formatDateLong, todayISO } from "@/lib/date";
+ import { adventistCounsels } from "@/lib/white";
+ import EightRemedies from "@/components/EightRemedies";
+@@ -29,13 +30,14 @@ const recipePlural = (count: number) => {
+ export const dynamic = "force-dynamic";
+ 
+ export default async function HomePage() {
++  const userId = await requireSessionUserId();
+   const today = todayISO();
+   const [catalogRaw, profile, entries, planRows, water] = await Promise.all([
+     getCatalog(),
+-    getProfile(),
+-    getDiaryEntries(today),
+-    getPlanRows(today, today),
+-    getWater(today),
++    getProfile(userId),
++    getDiaryEntries(userId, today),
++    getPlanRows(userId, today, today),
++    getWater(userId, today),
+   ]);
+   const catalog = dedupeRecipes(catalogRaw);
+   const targets = computeTargets(profile);
+diff --git a/src/app/pantry/page.tsx b/src/app/pantry/page.tsx
+index 08edd08..f5d873a 100644
+--- a/src/app/pantry/page.tsx
++++ b/src/app/pantry/page.tsx
+@@ -1,13 +1,15 @@
+ import PantryClient from "@/components/PantryClient";
+ import { matchPantry } from "@/lib/pantry";
+ import { getCatalog, getIngredientsList, getPantry } from "@/lib/queries";
++import { requireSessionUserId } from "@/lib/session";
+ 
+ export const dynamic = "force-dynamic";
+ 
+ export default async function PantryPage() {
++  const userId = await requireSessionUserId();
+   const [ingredients, pantry, catalog] = await Promise.all([
+     getIngredientsList(),
+-    getPantry(),
++    getPantry(userId),
+     getCatalog(),
+   ]);
+   const matches = matchPantry(catalog, pantry, { limit: 40 });
+diff --git a/src/app/plan/page.tsx b/src/app/plan/page.tsx
+index 890d0e3..f8388c9 100644
+--- a/src/app/plan/page.tsx
++++ b/src/app/plan/page.tsx
+@@ -11,6 +11,7 @@ import {
+   getPlanRows,
+   getProfile,
+ } from "@/lib/queries";
++import { requireSessionUserId } from "@/lib/session";
+ 
+ export const dynamic = "force-dynamic";
+ 
+@@ -19,6 +20,7 @@ export default async function PlanPage({
+ }: {
+   searchParams: Promise<{ start?: string }>;
+ }) {
++  const userId = await requireSessionUserId();
+   const params = await searchParams;
+   const today = todayISO();
+   const start = isISODate(params.start) ? params.start : today;
+@@ -26,8 +28,8 @@ export default async function PlanPage({
+ 
+   const [catalog, rows, profile] = await Promise.all([
+     getCatalog(),
+-    getPlanRows(start, end),
+-    getProfile(),
++    getPlanRows(userId, start, end),
++    getProfile(userId),
+   ]);
+ 
+   const byId = new Map<number, RecipeFull>(catalog.map((recipe) => [recipe.id, recipe]));
+diff --git a/src/app/profile/page.tsx b/src/app/profile/page.tsx
+index a7e166c..29e7a51 100644
+--- a/src/app/profile/page.tsx
++++ b/src/app/profile/page.tsx
+@@ -5,11 +5,13 @@ import { todayISO } from "@/lib/date";
+ import { Card, KosherNote } from "@/components/ui";
+ import { computeTargets } from "@/lib/nutrition";
+ import { getProfile, getWeightLogs } from "@/lib/queries";
++import { requireSessionUserId } from "@/lib/session";
+ 
+ export const dynamic = "force-dynamic";
+ 
+ export default async function ProfilePage() {
+-  const [profile, weightLogs] = await Promise.all([getProfile(), getWeightLogs(8)]);
++  const userId = await requireSessionUserId();
++  const [profile, weightLogs] = await Promise.all([getProfile(userId), getWeightLogs(userId, 8)]);
+   const targets = computeTargets(profile);
+   return (
+     <div className="space-y-4">
+diff --git a/src/app/recipes/[slug]/edit/page.tsx b/src/app/recipes/[slug]/edit/page.tsx
+index 9a778c1..f309fd5 100644
+--- a/src/app/recipes/[slug]/edit/page.tsx
++++ b/src/app/recipes/[slug]/edit/page.tsx
+@@ -2,6 +2,7 @@ import { notFound } from "next/navigation";
+ import RecipeForm from "@/components/RecipeForm";
+ import { BackLink } from "@/components/ui";
+ import { getIngredientsList, getProfile, getRecipeBySlug } from "@/lib/queries";
++import { requireSessionUserId } from "@/lib/session";
+ 
+ export const dynamic = "force-dynamic";
+ 
+@@ -10,11 +11,12 @@ export default async function EditRecipePage({
+ }: {
+   params: Promise<{ slug: string }>;
+ }) {
++  const userId = await requireSessionUserId();
+   const { slug } = await params;
+   const [recipe, ingredients, profile] = await Promise.all([
+     getRecipeBySlug(slug),
+     getIngredientsList(),
+-    getProfile(),
++    getProfile(userId),
+   ]);
+   if (!recipe) notFound();
+ 
+diff --git a/src/app/recipes/[slug]/page.tsx b/src/app/recipes/[slug]/page.tsx
+index ac95ff3..a0e6dc9 100644
+--- a/src/app/recipes/[slug]/page.tsx
++++ b/src/app/recipes/[slug]/page.tsx
+@@ -2,6 +2,7 @@ import { notFound } from "next/navigation";
+ import RecipeDetail from "@/components/RecipeDetail";
+ import { computeTargets } from "@/lib/nutrition";
+ import { getPriceRows, getProfile, getRecipeBySlug } from "@/lib/queries";
++import { requireSessionUserId } from "@/lib/session";
+ 
+ export const dynamic = "force-dynamic";
+ 
+@@ -10,10 +11,11 @@ export default async function RecipePage({
+ }: {
+   params: Promise<{ slug: string }>;
+ }) {
++  const userId = await requireSessionUserId();
+   const { slug } = await params;
+   const [recipe, profile, prices] = await Promise.all([
+     getRecipeBySlug(slug),
+-    getProfile(),
++    getProfile(userId),
+     getPriceRows(),
+   ]);
+   if (!recipe) notFound();
+diff --git a/src/app/recipes/new/page.tsx b/src/app/recipes/new/page.tsx
+index 44ab64b..80ebee1 100644
+--- a/src/app/recipes/new/page.tsx
++++ b/src/app/recipes/new/page.tsx
+@@ -1,11 +1,13 @@
+ import RecipeForm from "@/components/RecipeForm";
+ import { BackLink } from "@/components/ui";
+ import { getIngredientsList, getProfile } from "@/lib/queries";
++import { requireSessionUserId } from "@/lib/session";
+ 
+ export const dynamic = "force-dynamic";
+ 
+ export default async function NewRecipePage() {
+-  const [ingredients, profile] = await Promise.all([getIngredientsList(), getProfile()]);
++  const userId = await requireSessionUserId();
++  const [ingredients, profile] = await Promise.all([getIngredientsList(), getProfile(userId)]);
+   return (
+     <div className="space-y-3">
+       <div className="flex items-center justify-between gap-3">
+diff --git a/src/app/recipes/page.tsx b/src/app/recipes/page.tsx
+index a6ff075..cc5a599 100644
+--- a/src/app/recipes/page.tsx
++++ b/src/app/recipes/page.tsx
+@@ -4,6 +4,7 @@ import { KosherNote } from "@/components/ui";
+ import { toRecipeCard } from "@/lib/cards";
+ import { dedupeRecipes } from "@/lib/dedupe";
+ import { getCatalog, getProfile } from "@/lib/queries";
++import { requireSessionUserId } from "@/lib/session";
+ import { DEVICES } from "@/lib/constants";
+ 
+ export const dynamic = "force-dynamic";
+@@ -14,7 +15,8 @@ export default async function RecipesPage({
+   searchParams: Promise<{ category?: string; device?: string }>;
+ }) {
+   const params = await searchParams;
+-  const [catalog, profile] = await Promise.all([getCatalog(), getProfile()]);
++  const userId = await requireSessionUserId();
++  const [catalog, profile] = await Promise.all([getCatalog(), getProfile(userId)]);
+   const cards = dedupeRecipes(catalog).map((recipe) =>
+     toRecipeCard(recipe, profile.kitchenTools, profile.customKitchenTools),
+   );
+diff --git a/src/app/settings/page.tsx b/src/app/settings/page.tsx
+index 90ff402..ef1f503 100644
+--- a/src/app/settings/page.tsx
++++ b/src/app/settings/page.tsx
+@@ -1,27 +1,15 @@
+-import { cookies } from "next/headers";
+ import SettingsClient from "@/components/SettingsClient";
+ import { KosherNote } from "@/components/ui";
+-import { SESSION_COOKIE, verifySessionToken } from "@/lib/auth";
+ import { databaseUrlHint } from "@/data/backend";
+ import { getProfile } from "@/lib/queries";
+ import { findUserById } from "@/lib/users";
++import { requireSessionUserId } from "@/lib/session";
+ 
+ export const dynamic = "force-dynamic";
+ 
+-async function getCurrentUser() {
+-  try {
+-    const jar = await cookies();
+-    const token = jar.get(SESSION_COOKIE)?.value;
+-    const session = verifySessionToken(token);
+-    if (!session) return null;
+-    return await findUserById(session.userId);
+-  } catch {
+-    return null;
+-  }
+-}
+-
+ export default async function SettingsPage() {
+-  const [profile, user] = await Promise.all([getProfile(), getCurrentUser()]);
++  const userId = await requireSessionUserId();
++  const [profile, user] = await Promise.all([getProfile(userId), findUserById(userId)]);
+   return (
+     <div className="space-y-4">
+       <SettingsClient
+diff --git a/src/app/shops/page.tsx b/src/app/shops/page.tsx
+index b9670e4..826a900 100644
+--- a/src/app/shops/page.tsx
++++ b/src/app/shops/page.tsx
+@@ -2,13 +2,15 @@ import ShopsClient from "@/components/ShopsClient";
+ import PriceCompare from "@/components/PriceCompare";
+ import { KosherNote } from "@/components/ui";
+ import { getComparisons, getPantry, getProfile } from "@/lib/queries";
++import { requireSessionUserId } from "@/lib/session";
+ 
+ export const dynamic = "force-dynamic";
+ 
+ export default async function ShopsPage() {
++  const userId = await requireSessionUserId();
+   const [profile, pantry, comparisons] = await Promise.all([
+-    getProfile(),
+-    getPantry(),
++    getProfile(userId),
++    getPantry(userId),
+     getComparisons(),
+   ]);
+   return (
+diff --git a/src/data/store.ts b/src/data/store.ts
+index e2eb056..d2c7266 100644
+--- a/src/data/store.ts
++++ b/src/data/store.ts
+@@ -60,6 +60,7 @@ export type StoredRecipeIngredient = {
+ 
+ export type StoredDiaryEntry = {
+   id: number;
++  userId: number;
+   entryDate: string;
+   meal: string;
+   eatenAt: string | null;
+@@ -87,6 +88,7 @@ export type StoredPriceRow = {
+ 
+ export type StoredMealPlan = {
+   id: number;
++  userId: number;
+   planDate: string;
+   slot: string;
+   recipeId: number;
+@@ -97,14 +99,15 @@ export type StoredMealPlan = {
+ 
+ export type StoredPantryItem = {
+   id: number;
++  userId: number;
+   ingredientId: number;
+   amountG: number | null;
+   createdAt: string;
+ };
+ 
+-export type StoredWeightLog = { id: number; logDate: string; weightKg: number; createdAt: string };
++export type StoredWeightLog = { id: number; userId: number; logDate: string; weightKg: number; createdAt: string };
+ 
+-export type StoredWaterLog = { id: number; logDate: string; glasses: number; updatedAt: string };
++export type StoredWaterLog = { id: number; userId: number; logDate: string; glasses: number; updatedAt: string };
+ 
+ export type StoredUser = {
+   id: number;
+@@ -129,6 +132,7 @@ export type StoredEmailVerification = {
+ 
+ export type StoredProfile = {
+   id: number;
++  userId: number;
+   name: string;
+   sex: string;
+   age: number;
+diff --git a/src/db/schema.ts b/src/db/schema.ts
+index 456ae21..4c87de6 100644
+--- a/src/db/schema.ts
++++ b/src/db/schema.ts
+@@ -1,6 +1,7 @@
+ import {
+   boolean,
+   doublePrecision,
++  index,
+   integer,
+   jsonb,
+   pgTable,
+@@ -10,6 +11,18 @@ import {
+   unique,
+ } from "drizzle-orm/pg-core";
+ 
++export const users = pgTable("users", {
++  id: serial("id").primaryKey(),
++  email: text("email").notNull().unique(),
++  name: text("name").notNull(),
++  passwordHash: text("password_hash"),
++  googleSub: text("google_sub").unique(),
++  avatarUrl: text("avatar_url"),
++  emailVerifiedAt: timestamp("email_verified_at", { withTimezone: true }),
++  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
++});
++
++
+ export const ingredients = pgTable("ingredients", {
+   id: serial("id").primaryKey(),
+   slug: text("slug").notNull().unique(),
+@@ -72,6 +85,9 @@ export const recipeIngredients = pgTable(
+ 
+ export const diaryEntries = pgTable("diary_entries", {
+   id: serial("id").primaryKey(),
++  userId: integer("user_id")
++    .notNull()
++    .references(() => users.id, { onDelete: "cascade" }),
+   entryDate: text("entry_date").notNull(),
+   meal: text("meal").notNull(),
+   eatenAt: text("eaten_at"),
+@@ -84,7 +100,7 @@ export const diaryEntries = pgTable("diary_entries", {
+   carbs: doublePrecision("carbs").notNull().default(0),
+   fiber: doublePrecision("fiber").notNull().default(0),
+   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+-});
++}, (table) => [index("diary_user_entry_date_idx").on(table.userId, table.entryDate)]);
+ 
+ export const stores = pgTable("stores", {
+   id: serial("id").primaryKey(),
+@@ -140,6 +156,9 @@ export const mealPlans = pgTable(
+   "meal_plans",
+   {
+     id: serial("id").primaryKey(),
++    userId: integer("user_id")
++      .notNull()
++      .references(() => users.id, { onDelete: "cascade" }),
+     planDate: text("plan_date").notNull(),
+     slot: text("slot").notNull(),
+     recipeId: integer("recipe_id")
+@@ -149,59 +168,83 @@ export const mealPlans = pgTable(
+     note: text("note"),
+     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+   },
+-  (table) => [unique("meal_plan_slot_unique").on(table.planDate, table.slot)],
++  (table) => [unique("meal_plan_slot_unique").on(table.userId, table.planDate, table.slot)],
+ );
+ 
+-export const waterLogs = pgTable("water_logs", {
+-  id: serial("id").primaryKey(),
+-  logDate: text("log_date").notNull().unique(),
+-  glasses: integer("glasses").notNull().default(0),
+-  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+-});
++export const waterLogs = pgTable(
++  "water_logs",
++  {
++    id: serial("id").primaryKey(),
++    userId: integer("user_id")
++      .notNull()
++      .references(() => users.id, { onDelete: "cascade" }),
++    logDate: text("log_date").notNull(),
++    glasses: integer("glasses").notNull().default(0),
++    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
++  },
++  (table) => [unique("water_log_unique").on(table.userId, table.logDate)],
++);
+ 
+ export const pantryItems = pgTable(
+   "pantry_items",
+   {
+     id: serial("id").primaryKey(),
++    userId: integer("user_id")
++      .notNull()
++      .references(() => users.id, { onDelete: "cascade" }),
+     ingredientId: integer("ingredient_id")
+       .notNull()
+       .references(() => ingredients.id, { onDelete: "cascade" }),
+     amountG: doublePrecision("amount_g"),
+     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+   },
+-  (table) => [unique("pantry_ingredient_unique").on(table.ingredientId)],
++  (table) => [unique("pantry_ingredient_unique").on(table.userId, table.ingredientId)],
+ );
+ 
+-export const weightLogs = pgTable("weight_logs", {
+-  id: serial("id").primaryKey(),
+-  logDate: text("log_date").notNull().unique(),
+-  weightKg: doublePrecision("weight_kg").notNull(),
+-  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+-});
++export const weightLogs = pgTable(
++  "weight_logs",
++  {
++    id: serial("id").primaryKey(),
++    userId: integer("user_id")
++      .notNull()
++      .references(() => users.id, { onDelete: "cascade" }),
++    logDate: text("log_date").notNull(),
++    weightKg: doublePrecision("weight_kg").notNull(),
++    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
++  },
++  (table) => [unique("weight_log_unique").on(table.userId, table.logDate)],
++);
+ 
+-export const profiles = pgTable("profiles", {
+-  id: serial("id").primaryKey(),
+-  name: text("name").notNull().default("Хозяин кухни"),
+-  sex: text("sex").notNull().default("female"),
+-  age: integer("age").notNull().default(34),
+-  heightCm: doublePrecision("height_cm").notNull().default(168),
+-  weightKg: doublePrecision("weight_kg").notNull().default(66),
+-  activity: text("activity").notNull().default("medium"),
+-  goal: text("goal").notNull().default("maintain"),
+-  vesselVolumeMl: integer("vessel_volume_ml").notNull().default(3000),
+-  targetWeightKg: doublePrecision("target_weight_kg").notNull().default(62),
+-  weeklyPace: doublePrecision("weekly_pace").notNull().default(0.5),
+-  mealsPerDay: integer("meals_per_day").notNull().default(3),
+-  city: text("city").notNull().default("Заокский"),
+-  locationLat: doublePrecision("location_lat").notNull().default(54.735),
+-  locationLng: doublePrecision("location_lng").notNull().default(37.4006),
+-  kitchenTools: jsonb("kitchen_tools").$type<string[]>().notNull().default([]),
+-  customKitchenTools: jsonb("custom_kitchen_tools")
+-    .$type<Array<{ key: string; label: string }>>()
+-    .notNull()
+-    .default([]),
+-  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+-});
++export const profiles = pgTable(
++  "profiles",
++  {
++    id: serial("id").primaryKey(),
++    userId: integer("user_id")
++      .notNull()
++      .unique()
++      .references(() => users.id, { onDelete: "cascade" }),
++    name: text("name").notNull().default("Хозяин кухни"),
++    sex: text("sex").notNull().default("female"),
++    age: integer("age").notNull().default(34),
++    heightCm: doublePrecision("height_cm").notNull().default(168),
++    weightKg: doublePrecision("weight_kg").notNull().default(66),
++    activity: text("activity").notNull().default("medium"),
++    goal: text("goal").notNull().default("maintain"),
++    vesselVolumeMl: integer("vessel_volume_ml").notNull().default(3000),
++    targetWeightKg: doublePrecision("target_weight_kg").notNull().default(62),
++    weeklyPace: doublePrecision("weekly_pace").notNull().default(0.5),
++    mealsPerDay: integer("meals_per_day").notNull().default(3),
++    city: text("city").notNull().default("Заокский"),
++    locationLat: doublePrecision("location_lat").notNull().default(54.735),
++    locationLng: doublePrecision("location_lng").notNull().default(37.4006),
++    kitchenTools: jsonb("kitchen_tools").$type<string[]>().notNull().default([]),
++    customKitchenTools: jsonb("custom_kitchen_tools")
++      .$type<Array<{ key: string; label: string }>>()
++      .notNull()
++      .default([]),
++    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
++  },
++);
+ 
+ export type IngredientRow = typeof ingredients.$inferSelect;
+ export type RecipeRow = typeof recipes.$inferSelect;
+@@ -216,17 +259,6 @@ export type StoreRow = typeof stores.$inferSelect;
+ export type StorePriceRow = typeof storePrices.$inferSelect;
+ export type ProfileRow = typeof profiles.$inferSelect;
+ 
+-export const users = pgTable("users", {
+-  id: serial("id").primaryKey(),
+-  email: text("email").notNull().unique(),
+-  name: text("name").notNull(),
+-  passwordHash: text("password_hash"),
+-  googleSub: text("google_sub").unique(),
+-  avatarUrl: text("avatar_url"),
+-  emailVerifiedAt: timestamp("email_verified_at", { withTimezone: true }),
+-  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+-});
+-
+ export type UserRow = typeof users.$inferSelect;
+ 
+ export const emailVerifications = pgTable("email_verifications", {
+diff --git a/src/lib/pg/queries.ts b/src/lib/pg/queries.ts
+index c60ecf6..0401f06 100644
+--- a/src/lib/pg/queries.ts
++++ b/src/lib/pg/queries.ts
+@@ -150,9 +150,9 @@ export async function getIngredientsList(): Promise<IngredientLite[]> {
+   return rows.map(toIngredientLite);
+ }
+ 
+-export async function getProfile(): Promise<Profile> {
++export async function getProfile(userId: number): Promise<Profile> {
+   await ensureSeed();
+-  const rows = await db.select().from(profiles).orderBy(profiles.id).limit(1);
++  const rows = await db.select().from(profiles).where(eq(profiles.userId, userId)).orderBy(profiles.id).limit(1);
+   const row = rows[0];
+   if (!row) {
+     return {
+@@ -199,12 +199,12 @@ export async function getProfile(): Promise<Profile> {
+   };
+ }
+ 
+-export async function getDiaryEntries(date: string): Promise<DiaryEntry[]> {
++export async function getDiaryEntries(userId: number, date: string): Promise<DiaryEntry[]> {
+   await ensureSeed();
+   const rows = await db
+     .select()
+     .from(diaryEntries)
+-    .where(eq(diaryEntries.entryDate, date))
++    .where(and(eq(diaryEntries.userId, userId), eq(diaryEntries.entryDate, date)))
+     .orderBy(diaryEntries.createdAt, diaryEntries.id);
+   return rows.map((row) => ({
+     id: row.id,
+@@ -222,22 +222,23 @@ export async function getDiaryEntries(date: string): Promise<DiaryEntry[]> {
+   }));
+ }
+ 
+-export async function getRecentDiaryDates(limit = 7): Promise<string[]> {
++export async function getRecentDiaryDates(userId: number, limit = 7): Promise<string[]> {
+   await ensureSeed();
+   const rows = await db
+     .selectDistinct({ entryDate: diaryEntries.entryDate })
+     .from(diaryEntries)
++    .where(eq(diaryEntries.userId, userId))
+     .orderBy(desc(diaryEntries.entryDate))
+     .limit(limit);
+   return rows.map((row) => row.entryDate);
+ }
+ 
+-export async function getPlanRows(from: string, to: string): Promise<PlanRowView[]> {
++export async function getPlanRows(userId: number, from: string, to: string): Promise<PlanRowView[]> {
+   await ensureSeed();
+   const rows = await db
+     .select()
+     .from(mealPlans)
+-    .where(and(gte(mealPlans.planDate, from), lte(mealPlans.planDate, to)))
++    .where(and(eq(mealPlans.userId, userId), gte(mealPlans.planDate, from), lte(mealPlans.planDate, to)))
+     .orderBy(mealPlans.planDate, mealPlans.slot);
+   return rows.map((row) => ({
+     id: row.id,
+@@ -249,7 +250,7 @@ export async function getPlanRows(from: string, to: string): Promise<PlanRowView
+   }));
+ }
+ 
+-export async function setPlanCell(input: {
++export async function setPlanCell(userId: number, input: {
+   date: string;
+   slot: string;
+   recipeId: number | null;
+@@ -259,7 +260,7 @@ export async function setPlanCell(input: {
+   if (!input.recipeId) {
+     await db
+       .delete(mealPlans)
+-      .where(and(eq(mealPlans.planDate, input.date), eq(mealPlans.slot, input.slot)));
++      .where(and(eq(mealPlans.userId, userId), eq(mealPlans.planDate, input.date), eq(mealPlans.slot, input.slot)));
+     return { ok: true as const };
+   }
+   const recipe = await db
+@@ -272,24 +273,26 @@ export async function setPlanCell(input: {
+   await db
+     .insert(mealPlans)
+     .values({
++      userId,
+       planDate: input.date,
+       slot: input.slot,
+       recipeId: input.recipeId,
+       servings,
+     })
+     .onConflictDoUpdate({
+-      target: [mealPlans.planDate, mealPlans.slot],
++      target: [mealPlans.userId, mealPlans.planDate, mealPlans.slot],
+       set: { recipeId: input.recipeId, servings },
+     });
+   return { ok: true as const };
+ }
+ 
+-export async function replacePlan(rows: Array<{ date: string; slot: string; recipeId: number; servings: number }>, from: string, to: string) {
++export async function replacePlan(userId: number, rows: Array<{ date: string; slot: string; recipeId: number; servings: number }>, from: string, to: string) {
+   await ensureSeed();
+-  await db.delete(mealPlans).where(and(gte(mealPlans.planDate, from), lte(mealPlans.planDate, to)));
++  await db.delete(mealPlans).where(and(eq(mealPlans.userId, userId), gte(mealPlans.planDate, from), lte(mealPlans.planDate, to)));
+   if (rows.length === 0) return;
+   await db.insert(mealPlans).values(
+     rows.map((row) => ({
++      userId,
+       planDate: row.date,
+       slot: row.slot,
+       recipeId: row.recipeId,
+@@ -298,24 +301,24 @@ export async function replacePlan(rows: Array<{ date: string; slot: string; reci
+   ).onConflictDoNothing();
+ }
+ 
+-export async function getWater(date: string): Promise<number> {
++export async function getWater(userId: number, date: string): Promise<number> {
+   await ensureSeed();
+   const rows = await db
+     .select({ glasses: waterLogs.glasses })
+     .from(waterLogs)
+-    .where(eq(waterLogs.logDate, date))
++    .where(and(eq(waterLogs.userId, userId), eq(waterLogs.logDate, date)))
+     .limit(1);
+   return rows[0]?.glasses ?? 0;
+ }
+ 
+-export async function setWater(date: string, glasses: number): Promise<number> {
++export async function setWater(userId: number, date: string, glasses: number): Promise<number> {
+   await ensureSeed();
+   const value = Math.max(0, Math.min(20, Math.round(glasses)));
+   await db
+     .insert(waterLogs)
+-    .values({ logDate: date, glasses: value })
++    .values({ userId, logDate: date, glasses: value })
+     .onConflictDoUpdate({
+-      target: waterLogs.logDate,
++      target: [waterLogs.userId, waterLogs.logDate],
+       set: { glasses: value, updatedAt: new Date() },
+     });
+   return value;
+@@ -355,54 +358,56 @@ export function buildWeeklyShopping(
+   };
+ }
+ 
+-export async function getPantry(): Promise<Array<{ ingredientId: number; amountG: number | null }>> {
++export async function getPantry(userId: number): Promise<Array<{ ingredientId: number; amountG: number | null }>> {
+   await ensureSeed();
+   const rows = await db
+     .select({ ingredientId: pantryItems.ingredientId, amountG: pantryItems.amountG })
+-    .from(pantryItems);
++    .from(pantryItems)
++    .where(eq(pantryItems.userId, userId));
+   return rows;
+ }
+ 
+-export async function togglePantry(ingredientId: number, amountG: number | null) {
++export async function togglePantry(userId: number, ingredientId: number, amountG: number | null) {
+   await ensureSeed();
+   const existing = await db
+     .select({ id: pantryItems.id })
+     .from(pantryItems)
+-    .where(eq(pantryItems.ingredientId, ingredientId))
++    .where(and(eq(pantryItems.userId, userId), eq(pantryItems.ingredientId, ingredientId)))
+     .limit(1);
+   if (existing.length > 0) {
+-    await db.delete(pantryItems).where(eq(pantryItems.ingredientId, ingredientId));
++    await db.delete(pantryItems).where(and(eq(pantryItems.userId, userId), eq(pantryItems.ingredientId, ingredientId)));
+     return { active: false as const };
+   }
+-  await db.insert(pantryItems).values({ ingredientId, amountG }).onConflictDoNothing();
++  await db.insert(pantryItems).values({ userId, ingredientId, amountG }).onConflictDoNothing();
+   return { active: true as const };
+ }
+ 
+-export async function addPantryMany(ingredientIds: number[]) {
++export async function addPantryMany(userId: number, ingredientIds: number[]) {
+   await ensureSeed();
+   if (ingredientIds.length === 0) return;
+   await db
+     .insert(pantryItems)
+-    .values(ingredientIds.map((ingredientId) => ({ ingredientId, amountG: null })))
++    .values(ingredientIds.map((ingredientId) => ({ userId, ingredientId, amountG: null })))
+     .onConflictDoNothing();
+ }
+ 
+-export async function getWeightLogs(limit = 20): Promise<WeightLogView[]> {
++export async function getWeightLogs(userId: number, limit = 20): Promise<WeightLogView[]> {
+   await ensureSeed();
+   const rows = await db
+     .select()
+     .from(weightLogs)
++    .where(eq(weightLogs.userId, userId))
+     .orderBy(desc(weightLogs.logDate))
+     .limit(limit);
+   return rows.map((row) => ({ id: row.id, logDate: row.logDate, weightKg: row.weightKg }));
+ }
+ 
+-export async function logWeight(logDate: string, weightKg: number) {
++export async function logWeight(userId: number, logDate: string, weightKg: number) {
+   await ensureSeed();
+   await db
+     .insert(weightLogs)
+-    .values({ logDate, weightKg })
+-    .onConflictDoUpdate({ target: weightLogs.logDate, set: { weightKg } });
++    .values({ userId, logDate, weightKg })
++    .onConflictDoUpdate({ target: [weightLogs.userId, weightLogs.logDate], set: { weightKg } });
+ }
+ 
+ export async function getPriceRows(): Promise<PriceRow[]> {
+@@ -491,13 +496,13 @@ export async function estimateRecipeCost(
+   return estimateBasket(items, prices, preferredChain);
+ }
+ 
+-export async function getProfileRow() {
++export async function getProfileRow(userId: number) {
+   await ensureSeed();
+-  const rows = await db.select().from(profiles).orderBy(profiles.id).limit(1);
++  const rows = await db.select().from(profiles).where(eq(profiles.userId, userId)).orderBy(profiles.id).limit(1);
+   return rows[0] ?? null;
+ }
+ 
+-export async function saveProfile(input: Partial<{
++export async function saveProfile(userId: number, input: Partial<{
+   name: string;
+   sex: string;
+   age: number;
+@@ -516,9 +521,8 @@ export async function saveProfile(input: Partial<{
+   customKitchenTools: Array<{ key: string; label: string }>;
+ }>) {
+   await ensureSeed();
+-  const rows = await db.select().from(profiles).orderBy(profiles.id).limit(1);
++  const rows = await db.select().from(profiles).where(eq(profiles.userId, userId)).orderBy(profiles.id).limit(1);
+   const existing = rows[0];
+-  if (!existing) return { ok: false as const, error: "Профиль не найден." };
+   const values: Record<string, unknown> = {};
+   if (input.name !== undefined) values.name = input.name;
+   if (input.sex !== undefined) values.sex = input.sex;
+@@ -537,6 +541,10 @@ export async function saveProfile(input: Partial<{
+   if (input.kitchenTools !== undefined) values.kitchenTools = input.kitchenTools;
+   if (input.customKitchenTools !== undefined) values.customKitchenTools = input.customKitchenTools;
+   values.updatedAt = new Date();
++  if (!existing) {
++    await db.insert(profiles).values({ userId, ...values } as typeof profiles.$inferInsert);
++    return { ok: true as const };
++  }
+   await db.update(profiles).set(values).where(eq(profiles.id, existing.id));
+   return { ok: true as const };
+ }
+@@ -555,11 +563,12 @@ export type DiaryEntryInput = {
+   fiber: number;
+ };
+ 
+-export async function createDiaryEntry(input: DiaryEntryInput): Promise<{ id: number }> {
++export async function createDiaryEntry(userId: number, input: DiaryEntryInput): Promise<{ id: number }> {
+   await ensureSeed();
+   const result = await db
+     .insert(diaryEntries)
+     .values({
++      userId,
+       entryDate: input.entryDate,
+       meal: input.meal,
+       eatenAt: input.eatenAt,
+@@ -576,9 +585,9 @@ export async function createDiaryEntry(input: DiaryEntryInput): Promise<{ id: nu
+   return { id: result[0]?.id ?? 0 };
+ }
+ 
+-export async function deleteDiaryEntry(id: number): Promise<{ ok: true }> {
++export async function deleteDiaryEntry(userId: number, id: number): Promise<{ ok: true }> {
+   await ensureSeed();
+-  await db.delete(diaryEntries).where(eq(diaryEntries.id, id));
++  await db.delete(diaryEntries).where(and(eq(diaryEntries.userId, userId), eq(diaryEntries.id, id)));
+   return { ok: true };
+ }
+ 
+diff --git a/src/lib/pg/seed.ts b/src/lib/pg/seed.ts
+index cec5015..3c9ccbe 100644
+--- a/src/lib/pg/seed.ts
++++ b/src/lib/pg/seed.ts
+@@ -1,19 +1,13 @@
+-import { eq, sql } from "drizzle-orm";
++import { sql } from "drizzle-orm";
+ import { db } from "@/db";
+ import {
+   ingredients,
+-  mealPlans,
+   priceCatalog,
+-  profiles,
+   recipes,
+   recipeIngredients,
+   storePrices,
+   stores,
+ } from "@/db/schema";
+-import { buildWeekPlan } from "../plan";
+-import { computeTargets } from "../nutrition";
+-import type { RecipeFull } from "../nutrition";
+-import { todayISO } from "../date";
+ import { SEED_INGREDIENTS, SEED_RECIPES } from "../seed-data";
+ import { CHAINS, PACK_SIZES } from "../pricing";
+ 
+@@ -67,8 +61,6 @@ async function seedPriceCatalog() {
+   }
+ }
+ 
+-const DEFAULT_TOOLS = ["pot", "frying-pan", "oven", "multicooker", "whisk", "mixing-bowl", "grater", "knife", "cutting-board"];
+-
+ let seedPromise: Promise<void> | null = null;
+ 
+ export function ensureSeed(): Promise<void> {
+@@ -151,122 +143,7 @@ async function runSeed() {
+     await db.delete(stores);
+   }
+ 
+-  const profileRows = await db.select().from(profiles).limit(1);
+-  if (profileRows.length === 0) {
+-    await db
+-      .insert(profiles)
+-      .values({
+-        kitchenTools: DEFAULT_TOOLS,
+-        customKitchenTools: [],
+-      })
+-      .onConflictDoNothing();
+-  }
+-
+   await seedPriceCatalog();
+-  await seedStarterPlan(profileRows[0] ?? null);
+-}
+-
+-async function seedStarterPlan(profile: typeof profiles.$inferSelect | null) {
+-  const existingPlan = await db.select({ id: mealPlans.id }).from(mealPlans).limit(1);
+-  if (existingPlan.length > 0) return;
+-
+-  const rows = await db
+-    .select({ recipe: recipes, item: recipeIngredients, ingredient: ingredients })
+-    .from(recipes)
+-    .leftJoin(recipeIngredients, eq(recipeIngredients.recipeId, recipes.id))
+-    .leftJoin(ingredients, eq(ingredients.id, recipeIngredients.ingredientId))
+-    .orderBy(recipes.id, recipeIngredients.sortOrder);
+-
+-  const map = new Map<number, RecipeFull>();
+-  for (const row of rows) {
+-    const { recipe, ingredient, item } = row;
+-    if (!map.has(recipe.id)) {
+-      map.set(recipe.id, {
+-        id: recipe.id,
+-        slug: recipe.slug,
+-        title: recipe.title,
+-        subtitle: recipe.subtitle,
+-        category: recipe.category,
+-        devices: recipe.devices,
+-        baseVolumeMl: recipe.baseVolumeMl,
+-        baseServings: recipe.baseServings,
+-        prepMinutes: recipe.prepMinutes,
+-        cookMinutes: recipe.cookMinutes,
+-        kind: recipe.kind,
+-        equipment: recipe.equipment ?? [],
+-        piecesPerBatch: recipe.piecesPerBatch,
+-        pieceWeightG: recipe.pieceWeightG,
+-        steps: recipe.steps,
+-        tips: recipe.tips,
+-        emoji: recipe.emoji,
+-        accent: recipe.accent,
+-        isCustom: recipe.isCustom,
+-        items: [],
+-      });
+-    }
+-    if (item && ingredient) {
+-      map.get(recipe.id)?.items.push({
+-        amountG: item.amountG,
+-        note: item.note,
+-        ingredient: {
+-          id: ingredient.id,
+-          slug: ingredient.slug,
+-          name: ingredient.name,
+-          unit: ingredient.unit,
+-          kcal: ingredient.kcal,
+-          protein: ingredient.protein,
+-          fat: ingredient.fat,
+-          carbs: ingredient.carbs,
+-          fiber: ingredient.fiber,
+-          pieceWeightG: ingredient.pieceWeightG,
+-          category: ingredient.category,
+-          kosherStatus: ingredient.kosherStatus,
+-          kosherNote: ingredient.kosherNote,
+-          isCustom: ingredient.isCustom,
+-          pricePer100: ingredient.pricePer100,
+-        },
+-      });
+-    }
+-  }
+-
+-  const catalog = Array.from(map.values());
+-  if (catalog.length === 0) return;
+-  const targets = computeTargets(
+-    profile
+-      ? {
+-          sex: profile.sex,
+-          age: profile.age,
+-          heightCm: profile.heightCm,
+-          weightKg: profile.weightKg,
+-          activity: profile.activity,
+-          goal: profile.goal,
+-        }
+-      : {
+-          sex: "female",
+-          age: 34,
+-          heightCm: 168,
+-          weightKg: 66,
+-          activity: "medium",
+-          goal: "maintain",
+-        },
+-  );
+-  const start = todayISO();
+-  const plan = buildWeekPlan(catalog, start, targets, {
+-    tools: profile?.kitchenTools ?? DEFAULT_TOOLS,
+-    customTools: profile?.customKitchenTools ?? [],
+-  });
+-  if (plan.length === 0) return;
+-  await db
+-    .insert(mealPlans)
+-    .values(
+-      plan.map((row) => ({
+-        planDate: row.date,
+-        slot: row.slot,
+-        recipeId: row.recipeId,
+-        servings: row.servings,
+-      })),
+-    )
+-    .onConflictDoNothing();
+ }
+ 
+ export async function resetDemoData() {
+diff --git a/src/lib/queries-json.ts b/src/lib/queries-json.ts
+index e591f32..474be7f 100644
+--- a/src/lib/queries-json.ts
++++ b/src/lib/queries-json.ts
+@@ -111,10 +111,10 @@ export async function getIngredientsList(): Promise<IngredientLite[]> {
+   );
+ }
+ 
+-export async function getProfile(): Promise<Profile> {
++export async function getProfile(userId: number): Promise<Profile> {
+   await ensureSeed();
+   return read((data) => {
+-    const row = data.profiles[0];
++    const row = data.profiles.find((row) => row.userId === userId);
+     if (!row) return defaultProfile();
+     return toProfile(row);
+   });
+@@ -183,11 +183,11 @@ function toProfile(row: {
+   };
+ }
+ 
+-export async function getDiaryEntries(date: string): Promise<DiaryEntry[]> {
++export async function getDiaryEntries(userId: number, date: string): Promise<DiaryEntry[]> {
+   await ensureSeed();
+   return read((data) =>
+     data.diaryEntries
+-      .filter((entry) => entry.entryDate === date)
++      .filter((entry) => entry.userId === userId && entry.entryDate === date)
+       .sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.id - b.id)
+       .map((row) => ({
+         id: row.id,
+@@ -206,19 +206,19 @@ export async function getDiaryEntries(date: string): Promise<DiaryEntry[]> {
+   );
+ }
+ 
+-export async function getRecentDiaryDates(limit = 7): Promise<string[]> {
++export async function getRecentDiaryDates(userId: number, limit = 7): Promise<string[]> {
+   await ensureSeed();
+   return read((data) => {
+-    const dates = Array.from(new Set(data.diaryEntries.map((entry) => entry.entryDate)));
++    const dates = Array.from(new Set(data.diaryEntries.filter((e) => e.userId === userId).map((entry) => entry.entryDate)));
+     return dates.sort((a, b) => b.localeCompare(a)).slice(0, limit);
+   });
+ }
+ 
+-export async function getPlanRows(from: string, to: string): Promise<PlanRowView[]> {
++export async function getPlanRows(userId: number, from: string, to: string): Promise<PlanRowView[]> {
+   await ensureSeed();
+   return read((data) =>
+     data.mealPlans
+-      .filter((row) => row.planDate >= from && row.planDate <= to)
++      .filter((row) => row.userId === userId && row.planDate >= from && row.planDate <= to)
+       .sort((a, b) => a.planDate.localeCompare(b.planDate) || a.slot.localeCompare(b.slot))
+       .map((row) => ({
+         id: row.id,
+@@ -231,24 +231,25 @@ export async function getPlanRows(from: string, to: string): Promise<PlanRowView
+   );
+ }
+ 
+-export async function setPlanCell(input: { date: string; slot: string; recipeId: number | null; servings?: number }) {
++export async function setPlanCell(userId: number, input: { date: string; slot: string; recipeId: number | null; servings?: number }) {
+   await ensureSeed();
+   return mutate((data) => {
+     if (!input.recipeId) {
+-      data.mealPlans = data.mealPlans.filter((row) => !(row.planDate === input.date && row.slot === input.slot));
++      data.mealPlans = data.mealPlans.filter((row) => !(row.userId === userId && row.planDate === input.date && row.slot === input.slot));
+       return { ok: true as const };
+     }
+     if (!data.recipes.some((recipe) => recipe.id === input.recipeId)) {
+       return { ok: false as const, error: "Рецепт не найден." };
+     }
+     const servings = Math.max(1, Math.min(12, Math.round(Number(input.servings) || 2)));
+-    const existing = data.mealPlans.find((row) => row.planDate === input.date && row.slot === input.slot);
++    const existing = data.mealPlans.find((row) => row.userId === userId && row.planDate === input.date && row.slot === input.slot);
+     if (existing) {
+       existing.recipeId = input.recipeId;
+       existing.servings = servings;
+     } else {
+       data.mealPlans.push({
+         id: store.nextId(data, "mealPlans"),
++        userId,
+         planDate: input.date,
+         slot: input.slot,
+         recipeId: input.recipeId,
+@@ -262,17 +263,19 @@ export async function setPlanCell(input: { date: string; slot: string; recipeId:
+ }
+ 
+ export async function replacePlan(
++  userId: number,
+   rows: Array<{ date: string; slot: string; recipeId: number; servings: number }>,
+   from: string,
+   to: string,
+ ) {
+   await ensureSeed();
+   await mutate((data) => {
+-    data.mealPlans = data.mealPlans.filter((row) => row.planDate < from || row.planDate > to);
++    data.mealPlans = data.mealPlans.filter((row) => row.userId !== userId || row.planDate < from || row.planDate > to);
+     for (const row of rows) {
+       if (!data.recipes.some((recipe) => recipe.id === row.recipeId)) continue;
+       data.mealPlans.push({
+         id: store.nextId(data, "mealPlans"),
++        userId,
+         planDate: row.date,
+         slot: row.slot,
+         recipeId: row.recipeId,
+@@ -284,22 +287,23 @@ export async function replacePlan(
+   });
+ }
+ 
+-export async function getWater(date: string): Promise<number> {
++export async function getWater(userId: number, date: string): Promise<number> {
+   await ensureSeed();
+-  return read((data) => data.waterLogs.find((row) => row.logDate === date)?.glasses ?? 0);
++  return read((data) => data.waterLogs.find((row) => row.userId === userId && row.logDate === date)?.glasses ?? 0);
+ }
+ 
+-export async function setWater(date: string, glasses: number): Promise<number> {
++export async function setWater(userId: number, date: string, glasses: number): Promise<number> {
+   await ensureSeed();
+   const value = Math.max(0, Math.min(20, Math.round(glasses)));
+   await mutate((data) => {
+-    const existing = data.waterLogs.find((row) => row.logDate === date);
++    const existing = data.waterLogs.find((row) => row.userId === userId && row.logDate === date);
+     if (existing) {
+       existing.glasses = value;
+       existing.updatedAt = new Date().toISOString();
+     } else {
+       data.waterLogs.push({
+         id: store.nextId(data, "waterLogs"),
++        userId,
+         logDate: date,
+         glasses: value,
+         updatedAt: new Date().toISOString(),
+@@ -341,21 +345,24 @@ export function buildWeeklyShopping(planRecipes: Array<{ recipe: RecipeFull; ser
+   };
+ }
+ 
+-export async function getPantry(): Promise<Array<{ ingredientId: number; amountG: number | null }>> {
++export async function getPantry(userId: number): Promise<Array<{ ingredientId: number; amountG: number | null }>> {
+   await ensureSeed();
+-  return read((data) => data.pantryItems.map((row) => ({ ingredientId: row.ingredientId, amountG: row.amountG })));
++  return read((data) =>
++    data.pantryItems.filter((row) => row.userId === userId).map((row) => ({ ingredientId: row.ingredientId, amountG: row.amountG })),
++  );
+ }
+ 
+-export async function togglePantry(ingredientId: number, amountG: number | null) {
++export async function togglePantry(userId: number, ingredientId: number, amountG: number | null) {
+   await ensureSeed();
+   return mutate((data) => {
+-    const index = data.pantryItems.findIndex((row) => row.ingredientId === ingredientId);
++    const index = data.pantryItems.findIndex((row) => row.userId === userId && row.ingredientId === ingredientId);
+     if (index >= 0) {
+       data.pantryItems.splice(index, 1);
+       return { active: false as const };
+     }
+     data.pantryItems.push({
+       id: store.nextId(data, "pantryItems"),
++      userId,
+       ingredientId,
+       amountG,
+       createdAt: new Date().toISOString(),
+@@ -364,14 +371,15 @@ export async function togglePantry(ingredientId: number, amountG: number | null)
+   });
+ }
+ 
+-export async function addPantryMany(ingredientIds: number[]) {
++export async function addPantryMany(userId: number, ingredientIds: number[]) {
+   await ensureSeed();
+   if (ingredientIds.length === 0) return;
+   await mutate((data) => {
+     for (const ingredientId of ingredientIds) {
+-      if (data.pantryItems.some((row) => row.ingredientId === ingredientId)) continue;
++      if (data.pantryItems.some((row) => row.userId === userId && row.ingredientId === ingredientId)) continue;
+       data.pantryItems.push({
+         id: store.nextId(data, "pantryItems"),
++        userId,
+         ingredientId,
+         amountG: null,
+         createdAt: new Date().toISOString(),
+@@ -380,24 +388,26 @@ export async function addPantryMany(ingredientIds: number[]) {
+   });
+ }
+ 
+-export async function getWeightLogs(limit = 20): Promise<WeightLogView[]> {
++export async function getWeightLogs(userId: number, limit = 20): Promise<WeightLogView[]> {
+   await ensureSeed();
+   return read((data) =>
+     [...data.weightLogs]
++      .filter((row) => row.userId === userId)
+       .sort((a, b) => b.logDate.localeCompare(a.logDate))
+       .slice(0, limit)
+       .map((row) => ({ id: row.id, logDate: row.logDate, weightKg: row.weightKg })),
+   );
+ }
+ 
+-export async function logWeight(logDate: string, weightKg: number) {
++export async function logWeight(userId: number, logDate: string, weightKg: number) {
+   await ensureSeed();
+   await mutate((data) => {
+-    const existing = data.weightLogs.find((row) => row.logDate === logDate);
++    const existing = data.weightLogs.find((row) => row.userId === userId && row.logDate === logDate);
+     if (existing) existing.weightKg = weightKg;
+     else
+       data.weightLogs.push({
+         id: store.nextId(data, "weightLogs"),
++        userId,
+         logDate,
+         weightKg,
+         createdAt: new Date().toISOString(),
+@@ -493,12 +503,12 @@ export async function estimateRecipeCost(
+   return estimateBasket(items, prices, preferredChain);
+ }
+ 
+-export async function getProfileRow() {
++export async function getProfileRow(userId: number) {
+   await ensureSeed();
+-  return read((data) => data.profiles[0] ?? null);
++  return read((data) => data.profiles.find((row) => row.userId === userId) ?? null);
+ }
+ 
+-export async function saveProfile(input: Partial<{
++export async function saveProfile(userId: number, input: Partial<{
+   name: string;
+   sex: string;
+   age: number;
+@@ -518,31 +528,32 @@ export async function saveProfile(input: Partial<{
+ }>) {
+   await ensureSeed();
+   return mutate((data) => {
+-    const existing = data.profiles[0];
++    const existing = data.profiles.find((row) => row.userId === userId);
+     if (!existing) {
+       data.profiles.push({
+         id: store.nextId(data, "profiles"),
+-        name: "Хозяин кухни",
+-        sex: "female",
+-        age: 34,
+-        heightCm: 168,
+-        weightKg: 66,
+-        activity: "medium",
+-        goal: "maintain",
+-        vesselVolumeMl: 3000,
+-        targetWeightKg: 62,
+-        weeklyPace: 0.5,
+-        mealsPerDay: 3,
+-        city: "Заокский",
+-        locationLat: 54.735,
+-        locationLng: 37.4006,
+-        kitchenTools: DEFAULT_KITCHEN_TOOLS,
+-        customKitchenTools: [],
++        userId,
++        name: input.name?.trim() || "Хозяин кухни",
++        sex: input.sex ?? "female",
++        age: input.age ?? 34,
++        heightCm: input.heightCm ?? 168,
++        weightKg: input.weightKg ?? 66,
++        activity: input.activity ?? "medium",
++        goal: input.goal ?? "maintain",
++        vesselVolumeMl: input.vesselVolumeMl ?? 3000,
++        targetWeightKg: input.targetWeightKg ?? 62,
++        weeklyPace: input.weeklyPace ?? 0.5,
++        mealsPerDay: input.mealsPerDay ?? 3,
++        city: input.city ?? "Заокский",
++        locationLat: input.locationLat ?? 54.735,
++        locationLng: input.locationLng ?? 37.4006,
++        kitchenTools: input.kitchenTools ?? DEFAULT_KITCHEN_TOOLS,
++        customKitchenTools: input.customKitchenTools ?? [],
+         updatedAt: new Date().toISOString(),
+       });
+       return { ok: true as const };
+     }
+-    const row = data.profiles[0]!;
++    const row = existing;
+     if (input.name !== undefined) row.name = input.name;
+     if (input.sex !== undefined) row.sex = input.sex;
+     if (input.age !== undefined) row.age = input.age;
+@@ -578,12 +589,13 @@ export type DiaryEntryInput = {
+   fiber: number;
+ };
+ 
+-export async function createDiaryEntry(input: DiaryEntryInput): Promise<{ id: number }> {
++export async function createDiaryEntry(userId: number, input: DiaryEntryInput): Promise<{ id: number }> {
+   await ensureSeed();
+   return mutate((data) => {
+     const id = store.nextId(data, "diaryEntries");
+     data.diaryEntries.push({
+       id,
++      userId,
+       entryDate: input.entryDate,
+       meal: input.meal,
+       eatenAt: input.eatenAt,
+@@ -601,10 +613,10 @@ export async function createDiaryEntry(input: DiaryEntryInput): Promise<{ id: nu
+   });
+ }
+ 
+-export async function deleteDiaryEntry(id: number): Promise<{ ok: true }> {
++export async function deleteDiaryEntry(userId: number, id: number): Promise<{ ok: true }> {
+   await ensureSeed();
+   await mutate((data) => {
+-    data.diaryEntries = data.diaryEntries.filter((entry) => entry.id !== id);
++    data.diaryEntries = data.diaryEntries.filter((entry) => !(entry.userId === userId && entry.id === id));
+   });
+   return { ok: true };
+ }
+diff --git a/src/lib/queries.ts b/src/lib/queries.ts
+index 323e171..e75f556 100644
+--- a/src/lib/queries.ts
++++ b/src/lib/queries.ts
+@@ -6,6 +6,7 @@
+  * - Local JSON file store otherwise — lets the app run without services
+  */
+ import { usePostgres } from "@/data/backend";
++import { findUserById } from "@/lib/users";
+ 
+ export type {
+   Profile,
+@@ -53,125 +54,139 @@ export async function getIngredientsList() {
+   return json.getIngredientsList();
+ }
+ 
+-export async function getProfile() {
++export async function getProfile(userId: number) {
++  // При первом заходе пользователя создаём свежий профиль под его аккаунт:
++  // имя берём из аккаунта, остальное — из дефолтов. Это гарантирует,
++  // что регистрация/первый вход не увидит чужих данных.
+   if (usePostgres()) {
+     const pg = await import("./pg/queries");
+-    return pg.getProfile();
++    const row = await pg.getProfileRow(userId);
++    if (!row) {
++      const user = await findUserById(userId);
++      await pg.saveProfile(userId, { name: user?.name?.trim() || "Хозяин кухни" });
++    }
++    return pg.getProfile(userId);
+   }
+   const json = await import("./queries-json");
+-  return json.getProfile();
++  const row = await json.getProfileRow(userId);
++  if (!row) {
++    const user = await findUserById(userId);
++    await json.saveProfile(userId, { name: user?.name?.trim() || "Хозяин кухни" });
++  }
++  return json.getProfile(userId);
+ }
+ 
+-export async function getDiaryEntries(date: string) {
++export async function getDiaryEntries(userId: number, date: string) {
+   if (usePostgres()) {
+     const pg = await import("./pg/queries");
+-    return pg.getDiaryEntries(date);
++    return pg.getDiaryEntries(userId, date);
+   }
+   const json = await import("./queries-json");
+-  return json.getDiaryEntries(date);
++  return json.getDiaryEntries(userId, date);
+ }
+ 
+-export async function getRecentDiaryDates(limit = 7) {
++export async function getRecentDiaryDates(userId: number, limit = 7) {
+   if (usePostgres()) {
+     const pg = await import("./pg/queries");
+-    return pg.getRecentDiaryDates(limit);
++    return pg.getRecentDiaryDates(userId, limit);
+   }
+   const json = await import("./queries-json");
+-  return json.getRecentDiaryDates(limit);
++  return json.getRecentDiaryDates(userId, limit);
+ }
+ 
+-export async function getPlanRows(from: string, to: string) {
++export async function getPlanRows(userId: number, from: string, to: string) {
+   if (usePostgres()) {
+     const pg = await import("./pg/queries");
+-    return pg.getPlanRows(from, to);
++    return pg.getPlanRows(userId, from, to);
+   }
+   const json = await import("./queries-json");
+-  return json.getPlanRows(from, to);
++  return json.getPlanRows(userId, from, to);
+ }
+ 
+-export async function setPlanCell(input: Parameters<typeof import("./queries-json")["setPlanCell"]>[0]) {
++export async function setPlanCell(userId: number, input: Parameters<typeof import("./queries-json")["setPlanCell"]>[1]) {
+   if (usePostgres()) {
+     const pg = await import("./pg/queries");
+-    return pg.setPlanCell(input);
++    return pg.setPlanCell(userId, input);
+   }
+   const json = await import("./queries-json");
+-  return json.setPlanCell(input);
++  return json.setPlanCell(userId, input);
+ }
+ 
+ export async function replacePlan(
++  userId: number,
+   rows: Array<{ date: string; slot: string; recipeId: number; servings: number }>,
+   from: string,
+   to: string,
+ ) {
+   if (usePostgres()) {
+     const pg = await import("./pg/queries");
+-    return pg.replacePlan(rows, from, to);
++    return pg.replacePlan(userId, rows, from, to);
+   }
+   const json = await import("./queries-json");
+-  return json.replacePlan(rows, from, to);
++  return json.replacePlan(userId, rows, from, to);
+ }
+ 
+-export async function getWater(date: string) {
++export async function getWater(userId: number, date: string) {
+   if (usePostgres()) {
+     const pg = await import("./pg/queries");
+-    return pg.getWater(date);
++    return pg.getWater(userId, date);
+   }
+   const json = await import("./queries-json");
+-  return json.getWater(date);
++  return json.getWater(userId, date);
+ }
+ 
+-export async function setWater(date: string, glasses: number) {
++export async function setWater(userId: number, date: string, glasses: number) {
+   if (usePostgres()) {
+     const pg = await import("./pg/queries");
+-    return pg.setWater(date, glasses);
++    return pg.setWater(userId, date, glasses);
+   }
+   const json = await import("./queries-json");
+-  return json.setWater(date, glasses);
++  return json.setWater(userId, date, glasses);
+ }
+ 
+-export async function getPantry() {
++export async function getPantry(userId: number) {
+   if (usePostgres()) {
+     const pg = await import("./pg/queries");
+-    return pg.getPantry();
++    return pg.getPantry(userId);
+   }
+   const json = await import("./queries-json");
+-  return json.getPantry();
++  return json.getPantry(userId);
+ }
+ 
+-export async function togglePantry(ingredientId: number, amountG: number | null) {
++export async function togglePantry(userId: number, ingredientId: number, amountG: number | null) {
+   if (usePostgres()) {
+     const pg = await import("./pg/queries");
+-    return pg.togglePantry(ingredientId, amountG);
++    return pg.togglePantry(userId, ingredientId, amountG);
+   }
+   const json = await import("./queries-json");
+-  return json.togglePantry(ingredientId, amountG);
++  return json.togglePantry(userId, ingredientId, amountG);
+ }
+ 
+-export async function addPantryMany(ingredientIds: number[]) {
++export async function addPantryMany(userId: number, ingredientIds: number[]) {
+   if (usePostgres()) {
+     const pg = await import("./pg/queries");
+-    return pg.addPantryMany(ingredientIds);
++    return pg.addPantryMany(userId, ingredientIds);
+   }
+   const json = await import("./queries-json");
+-  return json.addPantryMany(ingredientIds);
++  return json.addPantryMany(userId, ingredientIds);
+ }
+ 
+-export async function getWeightLogs(limit = 20) {
++export async function getWeightLogs(userId: number, limit = 20) {
+   if (usePostgres()) {
+     const pg = await import("./pg/queries");
+-    return pg.getWeightLogs(limit);
++    return pg.getWeightLogs(userId, limit);
+   }
+   const json = await import("./queries-json");
+-  return json.getWeightLogs(limit);
++  return json.getWeightLogs(userId, limit);
+ }
+ 
+-export async function logWeight(logDate: string, weightKg: number) {
++export async function logWeight(userId: number, logDate: string, weightKg: number) {
+   if (usePostgres()) {
+     const pg = await import("./pg/queries");
+-    return pg.logWeight(logDate, weightKg);
++    return pg.logWeight(userId, logDate, weightKg);
+   }
+   const json = await import("./queries-json");
+-  return json.logWeight(logDate, weightKg);
++  return json.logWeight(userId, logDate, weightKg);
+ }
+ 
+ export async function getPriceRows() {
+@@ -215,42 +230,46 @@ export async function estimateRecipeCost(
+   return json.estimateRecipeCost(items, preferredChain);
+ }
+ 
+-export async function getProfileRow() {
++export async function getProfileRow(userId: number) {
+   if (usePostgres()) {
+     const pg = await import("./pg/queries");
+-    return pg.getProfileRow();
++    return pg.getProfileRow(userId);
+   }
+   const json = await import("./queries-json");
+-  return json.getProfileRow();
++  return json.getProfileRow(userId);
+ }
+ 
+ export async function saveProfile(
+-  input: Parameters<typeof import("./queries-json")["saveProfile"]>[0],
++  userId: number,
++  input: Parameters<typeof import("./queries-json")["saveProfile"]>[1],
+ ) {
+   if (usePostgres()) {
+     const pg = await import("./pg/queries");
+-    return pg.saveProfile(input);
++    return pg.saveProfile(userId, input);
+   }
+   const json = await import("./queries-json");
+-  return json.saveProfile(input);
++  return json.saveProfile(userId, input);
+ }
+ 
+-export async function createDiaryEntry(input: Parameters<typeof import("./queries-json")["createDiaryEntry"]>[0]) {
++export async function createDiaryEntry(
++  userId: number,
++  input: Parameters<typeof import("./queries-json")["createDiaryEntry"]>[1],
++) {
+   if (usePostgres()) {
+     const pg = await import("./pg/queries");
+-    return pg.createDiaryEntry(input);
++    return pg.createDiaryEntry(userId, input);
+   }
+   const json = await import("./queries-json");
+-  return json.createDiaryEntry(input);
++  return json.createDiaryEntry(userId, input);
+ }
+ 
+-export async function deleteDiaryEntry(id: number) {
++export async function deleteDiaryEntry(userId: number, id: number) {
+   if (usePostgres()) {
+     const pg = await import("./pg/queries");
+-    return pg.deleteDiaryEntry(id);
++    return pg.deleteDiaryEntry(userId, id);
+   }
+   const json = await import("./queries-json");
+-  return json.deleteDiaryEntry(id);
++  return json.deleteDiaryEntry(userId, id);
+ }
+ 
+ export async function deleteRecipe(id: number) {
+diff --git a/src/lib/seed-json.ts b/src/lib/seed-json.ts
+index ac9c8e3..b394bf2 100644
+--- a/src/lib/seed-json.ts
++++ b/src/lib/seed-json.ts
+@@ -1,11 +1,7 @@
+ import { read, mutate, store } from "@/data/store";
+-import { buildWeekPlan } from "./plan";
+-import { computeTargets } from "./nutrition";
+ import type { RecipeFull } from "./nutrition";
+-import { todayISO } from "./date";
+ import { SEED_INGREDIENTS, SEED_RECIPES } from "./seed-data";
+ import { CHAINS, PACK_SIZES } from "./pricing";
+-import { DEFAULT_KITCHEN_TOOLS } from "./equipment";
+ 
+ /**
+  * Seeds the local JSON store with the catalog data shipped with the app.
+@@ -106,29 +102,6 @@ async function runSeed() {
+       });
+     }
+ 
+-    if (data.profiles.length === 0) {
+-      data.profiles.push({
+-        id: store.nextId(data, "profiles"),
+-        name: "Хозяин кухни",
+-        sex: "female",
+-        age: 34,
+-        heightCm: 168,
+-        weightKg: 66,
+-        activity: "medium",
+-        goal: "maintain",
+-        vesselVolumeMl: 3000,
+-        targetWeightKg: 62,
+-        weeklyPace: 0.5,
+-        mealsPerDay: 3,
+-        city: "Заокский",
+-        locationLat: 54.735,
+-        locationLng: 37.4006,
+-        kitchenTools: DEFAULT_KITCHEN_TOOLS,
+-        customKitchenTools: [],
+-        updatedAt: new Date().toISOString(),
+-      });
+-    }
+-
+     // Orienteering price rows — approximate retail prices per pack, generated once.
+     if (data.priceCatalog.length === 0) {
+       const ingredientRows = data.ingredients.filter((item) => item.kosherStatus === "clean" && item.pricePer100 > 0);
+@@ -157,38 +130,6 @@ async function runSeed() {
+     }
+   });
+ 
+-  await seedStarterPlan();
+-}
+-
+-async function seedStarterPlan() {
+-  await mutate((data) => {
+-    if (data.mealPlans.length > 0) return;
+-    const profiles = data.profiles;
+-    const profile = profiles[0];
+-    const catalog = buildCatalogFromStore(data);
+-    if (catalog.length === 0) return;
+-    const targets = computeTargets(
+-      profile
+-        ? { sex: profile.sex, age: profile.age, heightCm: profile.heightCm, weightKg: profile.weightKg, activity: profile.activity, goal: profile.goal }
+-        : { sex: "female", age: 34, heightCm: 168, weightKg: 66, activity: "medium", goal: "maintain" },
+-    );
+-    const start = todayISO();
+-    const plan = buildWeekPlan(catalog, start, targets, {
+-      tools: profile?.kitchenTools ?? DEFAULT_KITCHEN_TOOLS,
+-      customTools: profile?.customKitchenTools ?? [],
+-    });
+-    for (const row of plan) {
+-      data.mealPlans.push({
+-        id: store.nextId(data, "mealPlans"),
+-        planDate: row.date,
+-        slot: row.slot,
+-        recipeId: row.recipeId,
+-        servings: row.servings,
+-        note: null,
+-        createdAt: new Date().toISOString(),
+-      });
+-    }
+-  });
+ }
+ 
+ function buildCatalogFromStore(data: {
+diff --git a/src/lib/session.ts b/src/lib/session.ts
+new file mode 100644
+index 0000000..09305e0
+--- /dev/null
++++ b/src/lib/session.ts
+@@ -0,0 +1,41 @@
++import { cookies } from "next/headers";
++import { redirect } from "next/navigation";
++import { SESSION_COOKIE, verifySessionToken } from "@/lib/auth";
++
++/**
++ * Извлекает userId текущей сессии из защищённых httpOnly-кук.
++ * Возвращает null, если сессия отсутствует или недействительна.
++ */
++export async function getSessionUserId(): Promise<number | null> {
++  try {
++    const jar = await cookies();
++    const token = jar.get(SESSION_COOKIE)?.value;
++    const session = token ? verifySessionToken(decodeURIComponent(token)) : null;
++    return session?.userId ?? null;
++  } catch {
++    return null;
++  }
++}
++
++/**
++ * Для страниц-обработчиков: если сессии нет — редирект на /login.
++ * Proxy уже обеспечивает перенаправление, но страницы не должны
++ * ни при каких обстоятельствах читать данные без сессии.
++ */
++export async function requireSessionUserId(): Promise<number> {
++  const userId = await getSessionUserId();
++  if (!userId) redirect("/login");
++  return userId;
++}
++
++/**
++ * Для API-маршрутов: возвращает userId сессии или null.
++ * Маршрут должен сам вернуть 401, если null.
++ */
++export async function apiSessionUserId(): Promise<number | null> {
++  return getSessionUserId();
++}
++
++export function unauthorizedResponse(): Response {
++  return Response.json({ error: "Не авторизовано." }, { status: 401 });
++}

@@ -150,9 +150,9 @@ export async function getIngredientsList(): Promise<IngredientLite[]> {
   return rows.map(toIngredientLite);
 }
 
-export async function getProfile(): Promise<Profile> {
+export async function getProfile(userId: number): Promise<Profile> {
   await ensureSeed();
-  const rows = await db.select().from(profiles).orderBy(profiles.id).limit(1);
+  const rows = await db.select().from(profiles).where(eq(profiles.userId, userId)).orderBy(profiles.id).limit(1);
   const row = rows[0];
   if (!row) {
     return {
@@ -199,12 +199,12 @@ export async function getProfile(): Promise<Profile> {
   };
 }
 
-export async function getDiaryEntries(date: string): Promise<DiaryEntry[]> {
+export async function getDiaryEntries(userId: number, date: string): Promise<DiaryEntry[]> {
   await ensureSeed();
   const rows = await db
     .select()
     .from(diaryEntries)
-    .where(eq(diaryEntries.entryDate, date))
+    .where(and(eq(diaryEntries.userId, userId), eq(diaryEntries.entryDate, date)))
     .orderBy(diaryEntries.createdAt, diaryEntries.id);
   return rows.map((row) => ({
     id: row.id,
@@ -222,22 +222,23 @@ export async function getDiaryEntries(date: string): Promise<DiaryEntry[]> {
   }));
 }
 
-export async function getRecentDiaryDates(limit = 7): Promise<string[]> {
+export async function getRecentDiaryDates(userId: number, limit = 7): Promise<string[]> {
   await ensureSeed();
   const rows = await db
     .selectDistinct({ entryDate: diaryEntries.entryDate })
     .from(diaryEntries)
+    .where(eq(diaryEntries.userId, userId))
     .orderBy(desc(diaryEntries.entryDate))
     .limit(limit);
   return rows.map((row) => row.entryDate);
 }
 
-export async function getPlanRows(from: string, to: string): Promise<PlanRowView[]> {
+export async function getPlanRows(userId: number, from: string, to: string): Promise<PlanRowView[]> {
   await ensureSeed();
   const rows = await db
     .select()
     .from(mealPlans)
-    .where(and(gte(mealPlans.planDate, from), lte(mealPlans.planDate, to)))
+    .where(and(eq(mealPlans.userId, userId), gte(mealPlans.planDate, from), lte(mealPlans.planDate, to)))
     .orderBy(mealPlans.planDate, mealPlans.slot);
   return rows.map((row) => ({
     id: row.id,
@@ -249,7 +250,7 @@ export async function getPlanRows(from: string, to: string): Promise<PlanRowView
   }));
 }
 
-export async function setPlanCell(input: {
+export async function setPlanCell(userId: number, input: {
   date: string;
   slot: string;
   recipeId: number | null;
@@ -259,7 +260,7 @@ export async function setPlanCell(input: {
   if (!input.recipeId) {
     await db
       .delete(mealPlans)
-      .where(and(eq(mealPlans.planDate, input.date), eq(mealPlans.slot, input.slot)));
+      .where(and(eq(mealPlans.userId, userId), eq(mealPlans.planDate, input.date), eq(mealPlans.slot, input.slot)));
     return { ok: true as const };
   }
   const recipe = await db
@@ -272,24 +273,26 @@ export async function setPlanCell(input: {
   await db
     .insert(mealPlans)
     .values({
+      userId,
       planDate: input.date,
       slot: input.slot,
       recipeId: input.recipeId,
       servings,
     })
     .onConflictDoUpdate({
-      target: [mealPlans.planDate, mealPlans.slot],
+      target: [mealPlans.userId, mealPlans.planDate, mealPlans.slot],
       set: { recipeId: input.recipeId, servings },
     });
   return { ok: true as const };
 }
 
-export async function replacePlan(rows: Array<{ date: string; slot: string; recipeId: number; servings: number }>, from: string, to: string) {
+export async function replacePlan(userId: number, rows: Array<{ date: string; slot: string; recipeId: number; servings: number }>, from: string, to: string) {
   await ensureSeed();
-  await db.delete(mealPlans).where(and(gte(mealPlans.planDate, from), lte(mealPlans.planDate, to)));
+  await db.delete(mealPlans).where(and(eq(mealPlans.userId, userId), gte(mealPlans.planDate, from), lte(mealPlans.planDate, to)));
   if (rows.length === 0) return;
   await db.insert(mealPlans).values(
     rows.map((row) => ({
+      userId,
       planDate: row.date,
       slot: row.slot,
       recipeId: row.recipeId,
@@ -298,24 +301,24 @@ export async function replacePlan(rows: Array<{ date: string; slot: string; reci
   ).onConflictDoNothing();
 }
 
-export async function getWater(date: string): Promise<number> {
+export async function getWater(userId: number, date: string): Promise<number> {
   await ensureSeed();
   const rows = await db
     .select({ glasses: waterLogs.glasses })
     .from(waterLogs)
-    .where(eq(waterLogs.logDate, date))
+    .where(and(eq(waterLogs.userId, userId), eq(waterLogs.logDate, date)))
     .limit(1);
   return rows[0]?.glasses ?? 0;
 }
 
-export async function setWater(date: string, glasses: number): Promise<number> {
+export async function setWater(userId: number, date: string, glasses: number): Promise<number> {
   await ensureSeed();
   const value = Math.max(0, Math.min(20, Math.round(glasses)));
   await db
     .insert(waterLogs)
-    .values({ logDate: date, glasses: value })
+    .values({ userId, logDate: date, glasses: value })
     .onConflictDoUpdate({
-      target: waterLogs.logDate,
+      target: [waterLogs.userId, waterLogs.logDate],
       set: { glasses: value, updatedAt: new Date() },
     });
   return value;
@@ -355,54 +358,56 @@ export function buildWeeklyShopping(
   };
 }
 
-export async function getPantry(): Promise<Array<{ ingredientId: number; amountG: number | null }>> {
+export async function getPantry(userId: number): Promise<Array<{ ingredientId: number; amountG: number | null }>> {
   await ensureSeed();
   const rows = await db
     .select({ ingredientId: pantryItems.ingredientId, amountG: pantryItems.amountG })
-    .from(pantryItems);
+    .from(pantryItems)
+    .where(eq(pantryItems.userId, userId));
   return rows;
 }
 
-export async function togglePantry(ingredientId: number, amountG: number | null) {
+export async function togglePantry(userId: number, ingredientId: number, amountG: number | null) {
   await ensureSeed();
   const existing = await db
     .select({ id: pantryItems.id })
     .from(pantryItems)
-    .where(eq(pantryItems.ingredientId, ingredientId))
+    .where(and(eq(pantryItems.userId, userId), eq(pantryItems.ingredientId, ingredientId)))
     .limit(1);
   if (existing.length > 0) {
-    await db.delete(pantryItems).where(eq(pantryItems.ingredientId, ingredientId));
+    await db.delete(pantryItems).where(and(eq(pantryItems.userId, userId), eq(pantryItems.ingredientId, ingredientId)));
     return { active: false as const };
   }
-  await db.insert(pantryItems).values({ ingredientId, amountG }).onConflictDoNothing();
+  await db.insert(pantryItems).values({ userId, ingredientId, amountG }).onConflictDoNothing();
   return { active: true as const };
 }
 
-export async function addPantryMany(ingredientIds: number[]) {
+export async function addPantryMany(userId: number, ingredientIds: number[]) {
   await ensureSeed();
   if (ingredientIds.length === 0) return;
   await db
     .insert(pantryItems)
-    .values(ingredientIds.map((ingredientId) => ({ ingredientId, amountG: null })))
+    .values(ingredientIds.map((ingredientId) => ({ userId, ingredientId, amountG: null })))
     .onConflictDoNothing();
 }
 
-export async function getWeightLogs(limit = 20): Promise<WeightLogView[]> {
+export async function getWeightLogs(userId: number, limit = 20): Promise<WeightLogView[]> {
   await ensureSeed();
   const rows = await db
     .select()
     .from(weightLogs)
+    .where(eq(weightLogs.userId, userId))
     .orderBy(desc(weightLogs.logDate))
     .limit(limit);
   return rows.map((row) => ({ id: row.id, logDate: row.logDate, weightKg: row.weightKg }));
 }
 
-export async function logWeight(logDate: string, weightKg: number) {
+export async function logWeight(userId: number, logDate: string, weightKg: number) {
   await ensureSeed();
   await db
     .insert(weightLogs)
-    .values({ logDate, weightKg })
-    .onConflictDoUpdate({ target: weightLogs.logDate, set: { weightKg } });
+    .values({ userId, logDate, weightKg })
+    .onConflictDoUpdate({ target: [weightLogs.userId, weightLogs.logDate], set: { weightKg } });
 }
 
 export async function getPriceRows(): Promise<PriceRow[]> {
@@ -491,13 +496,13 @@ export async function estimateRecipeCost(
   return estimateBasket(items, prices, preferredChain);
 }
 
-export async function getProfileRow() {
+export async function getProfileRow(userId: number) {
   await ensureSeed();
-  const rows = await db.select().from(profiles).orderBy(profiles.id).limit(1);
+  const rows = await db.select().from(profiles).where(eq(profiles.userId, userId)).orderBy(profiles.id).limit(1);
   return rows[0] ?? null;
 }
 
-export async function saveProfile(input: Partial<{
+export async function saveProfile(userId: number, input: Partial<{
   name: string;
   sex: string;
   age: number;
@@ -516,9 +521,8 @@ export async function saveProfile(input: Partial<{
   customKitchenTools: Array<{ key: string; label: string }>;
 }>) {
   await ensureSeed();
-  const rows = await db.select().from(profiles).orderBy(profiles.id).limit(1);
+  const rows = await db.select().from(profiles).where(eq(profiles.userId, userId)).orderBy(profiles.id).limit(1);
   const existing = rows[0];
-  if (!existing) return { ok: false as const, error: "Профиль не найден." };
   const values: Record<string, unknown> = {};
   if (input.name !== undefined) values.name = input.name;
   if (input.sex !== undefined) values.sex = input.sex;
@@ -537,6 +541,10 @@ export async function saveProfile(input: Partial<{
   if (input.kitchenTools !== undefined) values.kitchenTools = input.kitchenTools;
   if (input.customKitchenTools !== undefined) values.customKitchenTools = input.customKitchenTools;
   values.updatedAt = new Date();
+  if (!existing) {
+    await db.insert(profiles).values({ userId, ...values } as typeof profiles.$inferInsert);
+    return { ok: true as const };
+  }
   await db.update(profiles).set(values).where(eq(profiles.id, existing.id));
   return { ok: true as const };
 }
@@ -555,11 +563,12 @@ export type DiaryEntryInput = {
   fiber: number;
 };
 
-export async function createDiaryEntry(input: DiaryEntryInput): Promise<{ id: number }> {
+export async function createDiaryEntry(userId: number, input: DiaryEntryInput): Promise<{ id: number }> {
   await ensureSeed();
   const result = await db
     .insert(diaryEntries)
     .values({
+      userId,
       entryDate: input.entryDate,
       meal: input.meal,
       eatenAt: input.eatenAt,
@@ -576,9 +585,9 @@ export async function createDiaryEntry(input: DiaryEntryInput): Promise<{ id: nu
   return { id: result[0]?.id ?? 0 };
 }
 
-export async function deleteDiaryEntry(id: number): Promise<{ ok: true }> {
+export async function deleteDiaryEntry(userId: number, id: number): Promise<{ ok: true }> {
   await ensureSeed();
-  await db.delete(diaryEntries).where(eq(diaryEntries.id, id));
+  await db.delete(diaryEntries).where(and(eq(diaryEntries.userId, userId), eq(diaryEntries.id, id)));
   return { ok: true };
 }
 

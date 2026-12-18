@@ -4,6 +4,7 @@ import { KosherNote } from "@/components/ui";
 import { toRecipeCard } from "@/lib/cards";
 import { dedupeRecipes } from "@/lib/dedupe";
 import { getCatalog, getProfile } from "@/lib/queries";
+import { requireSessionUserId } from "@/lib/session";
 import { DEVICES } from "@/lib/constants";
 
 export const dynamic = "force-dynamic";
@@ -14,7 +15,8 @@ export default async function RecipesPage({
   searchParams: Promise<{ category?: string; device?: string }>;
 }) {
   const params = await searchParams;
-  const [catalog, profile] = await Promise.all([getCatalog(), getProfile()]);
+  const userId = await requireSessionUserId();
+  const [catalog, profile] = await Promise.all([getCatalog(), getProfile(userId)]);
   const cards = dedupeRecipes(catalog).map((recipe) =>
     toRecipeCard(recipe, profile.kitchenTools, profile.customKitchenTools),
   );

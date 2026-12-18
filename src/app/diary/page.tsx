@@ -4,6 +4,7 @@ import { dedupeRecipes } from "@/lib/dedupe";
 import { computeTargets } from "@/lib/nutrition";
 import { dietAdvice, recommendRecipes, sumEntries } from "@/lib/recommend";
 import { getCatalog, getComparisons, getDiaryEntries, getIngredientsList, getProfile, getWater } from "@/lib/queries";
+import { requireSessionUserId } from "@/lib/session";
 import { isISODate, todayISO } from "@/lib/date";
 import { adventistCounsels } from "@/lib/white";
 import { quoteOfTheDay } from "@/lib/quotes";
@@ -16,16 +17,17 @@ export default async function DiaryPage({
 }: {
   searchParams: Promise<{ date?: string }>;
 }) {
+  const userId = await requireSessionUserId();
   const params = await searchParams;
   const date = isISODate(params.date) ? params.date : todayISO();
 
   const [entries, profile, catalogRaw, ingredients, comparisons, water] = await Promise.all([
-    getDiaryEntries(date),
-    getProfile(),
+    getDiaryEntries(userId, date),
+    getProfile(userId),
     getCatalog(),
     getIngredientsList(),
     getComparisons(),
-    getWater(date),
+    getWater(userId, date),
   ]);
   const catalog = dedupeRecipes(catalogRaw);
   const comparisonById = new Map(comparisons.map((comparison) => [comparison.ingredientId, comparison]));

@@ -1,6 +1,7 @@
 import {
   boolean,
   doublePrecision,
+  index,
   integer,
   jsonb,
   pgTable,
@@ -9,6 +10,18 @@ import {
   timestamp,
   unique,
 } from "drizzle-orm/pg-core";
+
+export const users = pgTable("users", {
+  id: serial("id").primaryKey(),
+  email: text("email").notNull().unique(),
+  name: text("name").notNull(),
+  passwordHash: text("password_hash"),
+  googleSub: text("google_sub").unique(),
+  avatarUrl: text("avatar_url"),
+  emailVerifiedAt: timestamp("email_verified_at", { withTimezone: true }),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
 
 export const ingredients = pgTable("ingredients", {
   id: serial("id").primaryKey(),
@@ -72,6 +85,9 @@ export const recipeIngredients = pgTable(
 
 export const diaryEntries = pgTable("diary_entries", {
   id: serial("id").primaryKey(),
+  userId: integer("user_id")
+    .notNull()
+    .references(() => users.id, { onDelete: "cascade" }),
   entryDate: text("entry_date").notNull(),
   meal: text("meal").notNull(),
   eatenAt: text("eaten_at"),
@@ -84,7 +100,7 @@ export const diaryEntries = pgTable("diary_entries", {
   carbs: doublePrecision("carbs").notNull().default(0),
   fiber: doublePrecision("fiber").notNull().default(0),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
-});
+}, (table) => [index("diary_user_entry_date_idx").on(table.userId, table.entryDate)]);
 
 export const stores = pgTable("stores", {
   id: serial("id").primaryKey(),
@@ -140,6 +156,9 @@ export const mealPlans = pgTable(
   "meal_plans",
   {
     id: serial("id").primaryKey(),
+    userId: integer("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
     planDate: text("plan_date").notNull(),
     slot: text("slot").notNull(),
     recipeId: integer("recipe_id")
@@ -149,59 +168,83 @@ export const mealPlans = pgTable(
     note: text("note"),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
-  (table) => [unique("meal_plan_slot_unique").on(table.planDate, table.slot)],
+  (table) => [unique("meal_plan_slot_unique").on(table.userId, table.planDate, table.slot)],
 );
 
-export const waterLogs = pgTable("water_logs", {
-  id: serial("id").primaryKey(),
-  logDate: text("log_date").notNull().unique(),
-  glasses: integer("glasses").notNull().default(0),
-  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
-});
+export const waterLogs = pgTable(
+  "water_logs",
+  {
+    id: serial("id").primaryKey(),
+    userId: integer("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    logDate: text("log_date").notNull(),
+    glasses: integer("glasses").notNull().default(0),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [unique("water_log_unique").on(table.userId, table.logDate)],
+);
 
 export const pantryItems = pgTable(
   "pantry_items",
   {
     id: serial("id").primaryKey(),
+    userId: integer("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
     ingredientId: integer("ingredient_id")
       .notNull()
       .references(() => ingredients.id, { onDelete: "cascade" }),
     amountG: doublePrecision("amount_g"),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
-  (table) => [unique("pantry_ingredient_unique").on(table.ingredientId)],
+  (table) => [unique("pantry_ingredient_unique").on(table.userId, table.ingredientId)],
 );
 
-export const weightLogs = pgTable("weight_logs", {
-  id: serial("id").primaryKey(),
-  logDate: text("log_date").notNull().unique(),
-  weightKg: doublePrecision("weight_kg").notNull(),
-  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
-});
+export const weightLogs = pgTable(
+  "weight_logs",
+  {
+    id: serial("id").primaryKey(),
+    userId: integer("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    logDate: text("log_date").notNull(),
+    weightKg: doublePrecision("weight_kg").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [unique("weight_log_unique").on(table.userId, table.logDate)],
+);
 
-export const profiles = pgTable("profiles", {
-  id: serial("id").primaryKey(),
-  name: text("name").notNull().default("Хозяин кухни"),
-  sex: text("sex").notNull().default("female"),
-  age: integer("age").notNull().default(34),
-  heightCm: doublePrecision("height_cm").notNull().default(168),
-  weightKg: doublePrecision("weight_kg").notNull().default(66),
-  activity: text("activity").notNull().default("medium"),
-  goal: text("goal").notNull().default("maintain"),
-  vesselVolumeMl: integer("vessel_volume_ml").notNull().default(3000),
-  targetWeightKg: doublePrecision("target_weight_kg").notNull().default(62),
-  weeklyPace: doublePrecision("weekly_pace").notNull().default(0.5),
-  mealsPerDay: integer("meals_per_day").notNull().default(3),
-  city: text("city").notNull().default("Заокский"),
-  locationLat: doublePrecision("location_lat").notNull().default(54.735),
-  locationLng: doublePrecision("location_lng").notNull().default(37.4006),
-  kitchenTools: jsonb("kitchen_tools").$type<string[]>().notNull().default([]),
-  customKitchenTools: jsonb("custom_kitchen_tools")
-    .$type<Array<{ key: string; label: string }>>()
-    .notNull()
-    .default([]),
-  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
-});
+export const profiles = pgTable(
+  "profiles",
+  {
+    id: serial("id").primaryKey(),
+    userId: integer("user_id")
+      .notNull()
+      .unique()
+      .references(() => users.id, { onDelete: "cascade" }),
+    name: text("name").notNull().default("Хозяин кухни"),
+    sex: text("sex").notNull().default("female"),
+    age: integer("age").notNull().default(34),
+    heightCm: doublePrecision("height_cm").notNull().default(168),
+    weightKg: doublePrecision("weight_kg").notNull().default(66),
+    activity: text("activity").notNull().default("medium"),
+    goal: text("goal").notNull().default("maintain"),
+    vesselVolumeMl: integer("vessel_volume_ml").notNull().default(3000),
+    targetWeightKg: doublePrecision("target_weight_kg").notNull().default(62),
+    weeklyPace: doublePrecision("weekly_pace").notNull().default(0.5),
+    mealsPerDay: integer("meals_per_day").notNull().default(3),
+    city: text("city").notNull().default("Заокский"),
+    locationLat: doublePrecision("location_lat").notNull().default(54.735),
+    locationLng: doublePrecision("location_lng").notNull().default(37.4006),
+    kitchenTools: jsonb("kitchen_tools").$type<string[]>().notNull().default([]),
+    customKitchenTools: jsonb("custom_kitchen_tools")
+      .$type<Array<{ key: string; label: string }>>()
+      .notNull()
+      .default([]),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+);
 
 export type IngredientRow = typeof ingredients.$inferSelect;
 export type RecipeRow = typeof recipes.$inferSelect;
@@ -215,17 +258,6 @@ export type WaterLogRow = typeof waterLogs.$inferSelect;
 export type StoreRow = typeof stores.$inferSelect;
 export type StorePriceRow = typeof storePrices.$inferSelect;
 export type ProfileRow = typeof profiles.$inferSelect;
-
-export const users = pgTable("users", {
-  id: serial("id").primaryKey(),
-  email: text("email").notNull().unique(),
-  name: text("name").notNull(),
-  passwordHash: text("password_hash"),
-  googleSub: text("google_sub").unique(),
-  avatarUrl: text("avatar_url"),
-  emailVerifiedAt: timestamp("email_verified_at", { withTimezone: true }),
-  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
-});
 
 export type UserRow = typeof users.$inferSelect;
 

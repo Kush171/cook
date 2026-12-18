@@ -111,10 +111,10 @@ export async function getIngredientsList(): Promise<IngredientLite[]> {
   );
 }
 
-export async function getProfile(): Promise<Profile> {
+export async function getProfile(userId: number): Promise<Profile> {
   await ensureSeed();
   return read((data) => {
-    const row = data.profiles[0];
+    const row = data.profiles.find((row) => row.userId === userId);
     if (!row) return defaultProfile();
     return toProfile(row);
   });
@@ -183,11 +183,11 @@ function toProfile(row: {
   };
 }
 
-export async function getDiaryEntries(date: string): Promise<DiaryEntry[]> {
+export async function getDiaryEntries(userId: number, date: string): Promise<DiaryEntry[]> {
   await ensureSeed();
   return read((data) =>
     data.diaryEntries
-      .filter((entry) => entry.entryDate === date)
+      .filter((entry) => entry.userId === userId && entry.entryDate === date)
       .sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.id - b.id)
       .map((row) => ({
         id: row.id,
@@ -206,19 +206,19 @@ export async function getDiaryEntries(date: string): Promise<DiaryEntry[]> {
   );
 }
 
-export async function getRecentDiaryDates(limit = 7): Promise<string[]> {
+export async function getRecentDiaryDates(userId: number, limit = 7): Promise<string[]> {
   await ensureSeed();
   return read((data) => {
-    const dates = Array.from(new Set(data.diaryEntries.map((entry) => entry.entryDate)));
+    const dates = Array.from(new Set(data.diaryEntries.filter((e) => e.userId === userId).map((entry) => entry.entryDate)));
     return dates.sort((a, b) => b.localeCompare(a)).slice(0, limit);
   });
 }
 
-export async function getPlanRows(from: string, to: string): Promise<PlanRowView[]> {
+export async function getPlanRows(userId: number, from: string, to: string): Promise<PlanRowView[]> {
   await ensureSeed();
   return read((data) =>
     data.mealPlans
-      .filter((row) => row.planDate >= from && row.planDate <= to)
+      .filter((row) => row.userId === userId && row.planDate >= from && row.planDate <= to)
       .sort((a, b) => a.planDate.localeCompare(b.planDate) || a.slot.localeCompare(b.slot))
       .map((row) => ({
         id: row.id,
@@ -231,24 +231,25 @@ export async function getPlanRows(from: string, to: string): Promise<PlanRowView
   );
 }
 
-export async function setPlanCell(input: { date: string; slot: string; recipeId: number | null; servings?: number }) {
+export async function setPlanCell(userId: number, input: { date: string; slot: string; recipeId: number | null; servings?: number }) {
   await ensureSeed();
   return mutate((data) => {
     if (!input.recipeId) {
-      data.mealPlans = data.mealPlans.filter((row) => !(row.planDate === input.date && row.slot === input.slot));
+      data.mealPlans = data.mealPlans.filter((row) => !(row.userId === userId && row.planDate === input.date && row.slot === input.slot));
       return { ok: true as const };
     }
     if (!data.recipes.some((recipe) => recipe.id === input.recipeId)) {
       return { ok: false as const, error: "Рецепт не найден." };
     }
     const servings = Math.max(1, Math.min(12, Math.round(Number(input.servings) || 2)));
-    const existing = data.mealPlans.find((row) => row.planDate === input.date && row.slot === input.slot);
+    const existing = data.mealPlans.find((row) => row.userId === userId && row.planDate === input.date && row.slot === input.slot);
     if (existing) {
       existing.recipeId = input.recipeId;
       existing.servings = servings;
     } else {
       data.mealPlans.push({
         id: store.nextId(data, "mealPlans"),
+        userId,
         planDate: input.date,
         slot: input.slot,
         recipeId: input.recipeId,
@@ -262,17 +263,19 @@ export async function setPlanCell(input: { date: string; slot: string; recipeId:
 }
 
 export async function replacePlan(
+  userId: number,
   rows: Array<{ date: string; slot: string; recipeId: number; servings: number }>,
   from: string,
   to: string,
 ) {
   await ensureSeed();
   await mutate((data) => {
-    data.mealPlans = data.mealPlans.filter((row) => row.planDate < from || row.planDate > to);
+    data.mealPlans = data.mealPlans.filter((row) => row.userId !== userId || row.planDate < from || row.planDate > to);
     for (const row of rows) {
       if (!data.recipes.some((recipe) => recipe.id === row.recipeId)) continue;
       data.mealPlans.push({
         id: store.nextId(data, "mealPlans"),
+        userId,
         planDate: row.date,
         slot: row.slot,
         recipeId: row.recipeId,
@@ -284,22 +287,23 @@ export async function replacePlan(
   });
 }
 
-export async function getWater(date: string): Promise<number> {
+export async function getWater(userId: number, date: string): Promise<number> {
   await ensureSeed();
-  return read((data) => data.waterLogs.find((row) => row.logDate === date)?.glasses ?? 0);
+  return read((data) => data.waterLogs.find((row) => row.userId === userId && row.logDate === date)?.glasses ?? 0);
 }
 
-export async function setWater(date: string, glasses: number): Promise<number> {
+export async function setWater(userId: number, date: string, glasses: number): Promise<number> {
   await ensureSeed();
   const value = Math.max(0, Math.min(20, Math.round(glasses)));
   await mutate((data) => {
-    const existing = data.waterLogs.find((row) => row.logDate === date);
+    const existing = data.waterLogs.find((row) => row.userId === userId && row.logDate === date);
     if (existing) {
       existing.glasses = value;
       existing.updatedAt = new Date().toISOString();
     } else {
       data.waterLogs.push({
         id: store.nextId(data, "waterLogs"),
+        userId,
         logDate: date,
         glasses: value,
         updatedAt: new Date().toISOString(),
@@ -341,21 +345,24 @@ export function buildWeeklyShopping(planRecipes: Array<{ recipe: RecipeFull; ser
   };
 }
 
-export async function getPantry(): Promise<Array<{ ingredientId: number; amountG: number | null }>> {
+export async function getPantry(userId: number): Promise<Array<{ ingredientId: number; amountG: number | null }>> {
   await ensureSeed();
-  return read((data) => data.pantryItems.map((row) => ({ ingredientId: row.ingredientId, amountG: row.amountG })));
+  return read((data) =>
+    data.pantryItems.filter((row) => row.userId === userId).map((row) => ({ ingredientId: row.ingredientId, amountG: row.amountG })),
+  );
 }
 
-export async function togglePantry(ingredientId: number, amountG: number | null) {
+export async function togglePantry(userId: number, ingredientId: number, amountG: number | null) {
   await ensureSeed();
   return mutate((data) => {
-    const index = data.pantryItems.findIndex((row) => row.ingredientId === ingredientId);
+    const index = data.pantryItems.findIndex((row) => row.userId === userId && row.ingredientId === ingredientId);
     if (index >= 0) {
       data.pantryItems.splice(index, 1);
       return { active: false as const };
     }
     data.pantryItems.push({
       id: store.nextId(data, "pantryItems"),
+      userId,
       ingredientId,
       amountG,
       createdAt: new Date().toISOString(),
@@ -364,14 +371,15 @@ export async function togglePantry(ingredientId: number, amountG: number | null)
   });
 }
 
-export async function addPantryMany(ingredientIds: number[]) {
+export async function addPantryMany(userId: number, ingredientIds: number[]) {
   await ensureSeed();
   if (ingredientIds.length === 0) return;
   await mutate((data) => {
     for (const ingredientId of ingredientIds) {
-      if (data.pantryItems.some((row) => row.ingredientId === ingredientId)) continue;
+      if (data.pantryItems.some((row) => row.userId === userId && row.ingredientId === ingredientId)) continue;
       data.pantryItems.push({
         id: store.nextId(data, "pantryItems"),
+        userId,
         ingredientId,
         amountG: null,
         createdAt: new Date().toISOString(),
@@ -380,24 +388,26 @@ export async function addPantryMany(ingredientIds: number[]) {
   });
 }
 
-export async function getWeightLogs(limit = 20): Promise<WeightLogView[]> {
+export async function getWeightLogs(userId: number, limit = 20): Promise<WeightLogView[]> {
   await ensureSeed();
   return read((data) =>
     [...data.weightLogs]
+      .filter((row) => row.userId === userId)
       .sort((a, b) => b.logDate.localeCompare(a.logDate))
       .slice(0, limit)
       .map((row) => ({ id: row.id, logDate: row.logDate, weightKg: row.weightKg })),
   );
 }
 
-export async function logWeight(logDate: string, weightKg: number) {
+export async function logWeight(userId: number, logDate: string, weightKg: number) {
   await ensureSeed();
   await mutate((data) => {
-    const existing = data.weightLogs.find((row) => row.logDate === logDate);
+    const existing = data.weightLogs.find((row) => row.userId === userId && row.logDate === logDate);
     if (existing) existing.weightKg = weightKg;
     else
       data.weightLogs.push({
         id: store.nextId(data, "weightLogs"),
+        userId,
         logDate,
         weightKg,
         createdAt: new Date().toISOString(),
@@ -493,12 +503,12 @@ export async function estimateRecipeCost(
   return estimateBasket(items, prices, preferredChain);
 }
 
-export async function getProfileRow() {
+export async function getProfileRow(userId: number) {
   await ensureSeed();
-  return read((data) => data.profiles[0] ?? null);
+  return read((data) => data.profiles.find((row) => row.userId === userId) ?? null);
 }
 
-export async function saveProfile(input: Partial<{
+export async function saveProfile(userId: number, input: Partial<{
   name: string;
   sex: string;
   age: number;
@@ -518,31 +528,32 @@ export async function saveProfile(input: Partial<{
 }>) {
   await ensureSeed();
   return mutate((data) => {
-    const existing = data.profiles[0];
+    const existing = data.profiles.find((row) => row.userId === userId);
     if (!existing) {
       data.profiles.push({
         id: store.nextId(data, "profiles"),
-        name: "Хозяин кухни",
-        sex: "female",
-        age: 34,
-        heightCm: 168,
-        weightKg: 66,
-        activity: "medium",
-        goal: "maintain",
-        vesselVolumeMl: 3000,
-        targetWeightKg: 62,
-        weeklyPace: 0.5,
-        mealsPerDay: 3,
-        city: "Заокский",
-        locationLat: 54.735,
-        locationLng: 37.4006,
-        kitchenTools: DEFAULT_KITCHEN_TOOLS,
-        customKitchenTools: [],
+        userId,
+        name: input.name?.trim() || "Хозяин кухни",
+        sex: input.sex ?? "female",
+        age: input.age ?? 34,
+        heightCm: input.heightCm ?? 168,
+        weightKg: input.weightKg ?? 66,
+        activity: input.activity ?? "medium",
+        goal: input.goal ?? "maintain",
+        vesselVolumeMl: input.vesselVolumeMl ?? 3000,
+        targetWeightKg: input.targetWeightKg ?? 62,
+        weeklyPace: input.weeklyPace ?? 0.5,
+        mealsPerDay: input.mealsPerDay ?? 3,
+        city: input.city ?? "Заокский",
+        locationLat: input.locationLat ?? 54.735,
+        locationLng: input.locationLng ?? 37.4006,
+        kitchenTools: input.kitchenTools ?? DEFAULT_KITCHEN_TOOLS,
+        customKitchenTools: input.customKitchenTools ?? [],
         updatedAt: new Date().toISOString(),
       });
       return { ok: true as const };
     }
-    const row = data.profiles[0]!;
+    const row = existing;
     if (input.name !== undefined) row.name = input.name;
     if (input.sex !== undefined) row.sex = input.sex;
     if (input.age !== undefined) row.age = input.age;
@@ -578,12 +589,13 @@ export type DiaryEntryInput = {
   fiber: number;
 };
 
-export async function createDiaryEntry(input: DiaryEntryInput): Promise<{ id: number }> {
+export async function createDiaryEntry(userId: number, input: DiaryEntryInput): Promise<{ id: number }> {
   await ensureSeed();
   return mutate((data) => {
     const id = store.nextId(data, "diaryEntries");
     data.diaryEntries.push({
       id,
+      userId,
       entryDate: input.entryDate,
       meal: input.meal,
       eatenAt: input.eatenAt,
@@ -601,10 +613,10 @@ export async function createDiaryEntry(input: DiaryEntryInput): Promise<{ id: nu
   });
 }
 
-export async function deleteDiaryEntry(id: number): Promise<{ ok: true }> {
+export async function deleteDiaryEntry(userId: number, id: number): Promise<{ ok: true }> {
   await ensureSeed();
   await mutate((data) => {
-    data.diaryEntries = data.diaryEntries.filter((entry) => entry.id !== id);
+    data.diaryEntries = data.diaryEntries.filter((entry) => !(entry.userId === userId && entry.id === id));
   });
   return { ok: true };
 }

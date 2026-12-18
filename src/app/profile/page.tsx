@@ -5,11 +5,13 @@ import { todayISO } from "@/lib/date";
 import { Card, KosherNote } from "@/components/ui";
 import { computeTargets } from "@/lib/nutrition";
 import { getProfile, getWeightLogs } from "@/lib/queries";
+import { requireSessionUserId } from "@/lib/session";
 
 export const dynamic = "force-dynamic";
 
 export default async function ProfilePage() {
-  const [profile, weightLogs] = await Promise.all([getProfile(), getWeightLogs(8)]);
+  const userId = await requireSessionUserId();
+  const [profile, weightLogs] = await Promise.all([getProfile(userId), getWeightLogs(userId, 8)]);
   const targets = computeTargets(profile);
   return (
     <div className="space-y-4">

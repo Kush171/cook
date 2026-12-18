@@ -2,13 +2,15 @@ import ShopsClient from "@/components/ShopsClient";
 import PriceCompare from "@/components/PriceCompare";
 import { KosherNote } from "@/components/ui";
 import { getComparisons, getPantry, getProfile } from "@/lib/queries";
+import { requireSessionUserId } from "@/lib/session";
 
 export const dynamic = "force-dynamic";
 
 export default async function ShopsPage() {
+  const userId = await requireSessionUserId();
   const [profile, pantry, comparisons] = await Promise.all([
-    getProfile(),
-    getPantry(),
+    getProfile(userId),
+    getPantry(userId),
     getComparisons(),
   ]);
   return (

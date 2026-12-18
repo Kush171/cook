@@ -11,6 +11,7 @@ import {
   getPlanRows,
   getProfile,
 } from "@/lib/queries";
+import { requireSessionUserId } from "@/lib/session";
 
 export const dynamic = "force-dynamic";
 
@@ -19,6 +20,7 @@ export default async function PlanPage({
 }: {
   searchParams: Promise<{ start?: string }>;
 }) {
+  const userId = await requireSessionUserId();
   const params = await searchParams;
   const today = todayISO();
   const start = isISODate(params.start) ? params.start : today;
@@ -26,8 +28,8 @@ export default async function PlanPage({
 
   const [catalog, rows, profile] = await Promise.all([
     getCatalog(),
-    getPlanRows(start, end),
-    getProfile(),
+    getPlanRows(userId, start, end),
+    getProfile(userId),
   ]);
 
   const byId = new Map<number, RecipeFull>(catalog.map((recipe) => [recipe.id, recipe]));

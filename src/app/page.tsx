@@ -10,6 +10,7 @@ import {
   getProfile,
   getWater,
 } from "@/lib/queries";
+import { requireSessionUserId } from "@/lib/session";
 import { formatDateLong, todayISO } from "@/lib/date";
 import { adventistCounsels } from "@/lib/white";
 import EightRemedies from "@/components/EightRemedies";
@@ -29,13 +30,14 @@ const recipePlural = (count: number) => {
 export const dynamic = "force-dynamic";
 
 export default async function HomePage() {
+  const userId = await requireSessionUserId();
   const today = todayISO();
   const [catalogRaw, profile, entries, planRows, water] = await Promise.all([
     getCatalog(),
-    getProfile(),
-    getDiaryEntries(today),
-    getPlanRows(today, today),
-    getWater(today),
+    getProfile(userId),
+    getDiaryEntries(userId, today),
+    getPlanRows(userId, today, today),
+    getWater(userId, today),
   ]);
   const catalog = dedupeRecipes(catalogRaw);
   const targets = computeTargets(profile);

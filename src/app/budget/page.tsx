@@ -2,12 +2,14 @@ import BudgetClient from "@/components/BudgetClient";
 import { KosherNote } from "@/components/ui";
 import { recipeCost } from "@/lib/budget";
 import { getCatalog, getProfile } from "@/lib/queries";
+import { requireSessionUserId } from "@/lib/session";
 import { todayISO } from "@/lib/date";
 
 export const dynamic = "force-dynamic";
 
 export default async function BudgetPage() {
-  const [catalog, profile] = await Promise.all([getCatalog(), getProfile()]);
+  const userId = await requireSessionUserId();
+  const [catalog, profile] = await Promise.all([getCatalog(), getProfile(userId)]);
   const summaries = catalog
     .map(recipeCost)
     .filter((s) => s.perServingKcal > 0 && s.perServingCost >= 0);

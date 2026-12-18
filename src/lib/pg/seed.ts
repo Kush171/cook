@@ -1,19 +1,13 @@
-import { eq, sql } from "drizzle-orm";
+import { sql } from "drizzle-orm";
 import { db } from "@/db";
 import {
   ingredients,
-  mealPlans,
   priceCatalog,
-  profiles,
   recipes,
   recipeIngredients,
   storePrices,
   stores,
 } from "@/db/schema";
-import { buildWeekPlan } from "../plan";
-import { computeTargets } from "../nutrition";
-import type { RecipeFull } from "../nutrition";
-import { todayISO } from "../date";
 import { SEED_INGREDIENTS, SEED_RECIPES } from "../seed-data";
 import { CHAINS, PACK_SIZES } from "../pricing";
 
@@ -66,8 +60,6 @@ async function seedPriceCatalog() {
     await db.insert(priceCatalog).values(values).onConflictDoNothing();
   }
 }
-
-const DEFAULT_TOOLS = ["pot", "frying-pan", "oven", "multicooker", "whisk", "mixing-bowl", "grater", "knife", "cutting-board"];
 
 let seedPromise: Promise<void> | null = null;
 
@@ -151,122 +143,7 @@ async function runSeed() {
     await db.delete(stores);
   }
 
-  const profileRows = await db.select().from(profiles).limit(1);
-  if (profileRows.length === 0) {
-    await db
-      .insert(profiles)
-      .values({
-        kitchenTools: DEFAULT_TOOLS,
-        customKitchenTools: [],
-      })
-      .onConflictDoNothing();
-  }
-
   await seedPriceCatalog();
-  await seedStarterPlan(profileRows[0] ?? null);
-}
-
-async function seedStarterPlan(profile: typeof profiles.$inferSelect | null) {
-  const existingPlan = await db.select({ id: mealPlans.id }).from(mealPlans).limit(1);
-  if (existingPlan.length > 0) return;
-
-  const rows = await db
-    .select({ recipe: recipes, item: recipeIngredients, ingredient: ingredients })
-    .from(recipes)
-    .leftJoin(recipeIngredients, eq(recipeIngredients.recipeId, recipes.id))
-    .leftJoin(ingredients, eq(ingredients.id, recipeIngredients.ingredientId))
-    .orderBy(recipes.id, recipeIngredients.sortOrder);
-
-  const map = new Map<number, RecipeFull>();
-  for (const row of rows) {
-    const { recipe, ingredient, item } = row;
-    if (!map.has(recipe.id)) {
-      map.set(recipe.id, {
-        id: recipe.id,
-        slug: recipe.slug,
-        title: recipe.title,
-        subtitle: recipe.subtitle,
-        category: recipe.category,
-        devices: recipe.devices,
-        baseVolumeMl: recipe.baseVolumeMl,
-        baseServings: recipe.baseServings,
-        prepMinutes: recipe.prepMinutes,
-        cookMinutes: recipe.cookMinutes,
-        kind: recipe.kind,
-        equipment: recipe.equipment ?? [],
-        piecesPerBatch: recipe.piecesPerBatch,
-        pieceWeightG: recipe.pieceWeightG,
-        steps: recipe.steps,
-        tips: recipe.tips,
-        emoji: recipe.emoji,
-        accent: recipe.accent,
-        isCustom: recipe.isCustom,
-        items: [],
-      });
-    }
-    if (item && ingredient) {
-      map.get(recipe.id)?.items.push({
-        amountG: item.amountG,
-        note: item.note,
-        ingredient: {
-          id: ingredient.id,
-          slug: ingredient.slug,
-          name: ingredient.name,
-          unit: ingredient.unit,
-          kcal: ingredient.kcal,
-          protein: ingredient.protein,
-          fat: ingredient.fat,
-          carbs: ingredient.carbs,
-          fiber: ingredient.fiber,
-          pieceWeightG: ingredient.pieceWeightG,
-          category: ingredient.category,
-          kosherStatus: ingredient.kosherStatus,
-          kosherNote: ingredient.kosherNote,
-          isCustom: ingredient.isCustom,
-          pricePer100: ingredient.pricePer100,
-        },
-      });
-    }
-  }
-
-  const catalog = Array.from(map.values());
-  if (catalog.length === 0) return;
-  const targets = computeTargets(
-    profile
-      ? {
-          sex: profile.sex,
-          age: profile.age,
-          heightCm: profile.heightCm,
-          weightKg: profile.weightKg,
-          activity: profile.activity,
-          goal: profile.goal,
-        }
-      : {
-          sex: "female",
-          age: 34,
-          heightCm: 168,
-          weightKg: 66,
-          activity: "medium",
-          goal: "maintain",
-        },
-  );
-  const start = todayISO();
-  const plan = buildWeekPlan(catalog, start, targets, {
-    tools: profile?.kitchenTools ?? DEFAULT_TOOLS,
-    customTools: profile?.customKitchenTools ?? [],
-  });
-  if (plan.length === 0) return;
-  await db
-    .insert(mealPlans)
-    .values(
-      plan.map((row) => ({
-        planDate: row.date,
-        slot: row.slot,
-        recipeId: row.recipeId,
-        servings: row.servings,
-      })),
-    )
-    .onConflictDoNothing();
 }
 
 export async function resetDemoData() {

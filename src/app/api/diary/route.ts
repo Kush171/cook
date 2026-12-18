@@ -1,18 +1,23 @@
 import { MEALS } from "@/lib/constants";
 import { getDiaryEntries, createDiaryEntry, getRecipeById } from "@/lib/queries";
+import { apiSessionUserId, unauthorizedResponse } from "@/lib/session";
 
 export const dynamic = "force-dynamic";
 
 const round1 = (value: number) => Math.round((Number(value) || 0) * 10) / 10;
 
 export async function GET(request: Request) {
+  const userId = await apiSessionUserId();
+  if (!userId) return unauthorizedResponse();
   const url = new URL(request.url);
   const date = url.searchParams.get("date") ?? new Date().toISOString().slice(0, 10);
-  const entries = await getDiaryEntries(date);
+  const entries = await getDiaryEntries(userId, date);
   return Response.json({ entries });
 }
 
 export async function POST(request: Request) {
+  const userId = await apiSessionUserId();
+  if (!userId) return unauthorizedResponse();
   let body: {
     entryDate?: string;
     meal?: string;
@@ -57,7 +62,7 @@ export async function POST(request: Request) {
   }
   const eatenAt =
     typeof body.eatenAt === "string" && /^\d{2}:\d{2}$/.test(body.eatenAt) ? body.eatenAt : null;
-  const result = await createDiaryEntry({
+  const result = await createDiaryEntry(userId, {
     entryDate,
     meal,
     eatenAt,

@@ -1,10 +1,13 @@
 import { isISODate, shiftISODate, todayISO } from "@/lib/date";
 import { PLAN_SLOTS } from "@/lib/plan";
 import { setPlanCell } from "@/lib/queries";
+import { apiSessionUserId, unauthorizedResponse } from "@/lib/session";
 
 export const dynamic = "force-dynamic";
 
 export async function PUT(request: Request) {
+  const userId = await apiSessionUserId();
+  if (!userId) return unauthorizedResponse();
   let body: { date?: string; slot?: string; recipeId?: number | null; servings?: number };
   try {
     body = await request.json();
@@ -20,7 +23,7 @@ export async function PUT(request: Request) {
   if (date < shiftISODate(todayISO(), -365) || date > shiftISODate(todayISO(), 365)) {
     return Response.json({ error: "Дата вне допустимого диапазона." }, { status: 400 });
   }
-  const result = await setPlanCell({ date, slot, recipeId, servings: body.servings });
+  const result = await setPlanCell(userId, { date, slot, recipeId, servings: body.servings });
   if (!result.ok) {
     return Response.json({ error: result.error }, { status: 400 });
   }

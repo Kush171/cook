@@ -1,11 +1,7 @@
 import { read, mutate, store } from "@/data/store";
-import { buildWeekPlan } from "./plan";
-import { computeTargets } from "./nutrition";
 import type { RecipeFull } from "./nutrition";
-import { todayISO } from "./date";
 import { SEED_INGREDIENTS, SEED_RECIPES } from "./seed-data";
 import { CHAINS, PACK_SIZES } from "./pricing";
-import { DEFAULT_KITCHEN_TOOLS } from "./equipment";
 
 /**
  * Seeds the local JSON store with the catalog data shipped with the app.
@@ -106,29 +102,6 @@ async function runSeed() {
       });
     }
 
-    if (data.profiles.length === 0) {
-      data.profiles.push({
-        id: store.nextId(data, "profiles"),
-        name: "Хозяин кухни",
-        sex: "female",
-        age: 34,
-        heightCm: 168,
-        weightKg: 66,
-        activity: "medium",
-        goal: "maintain",
-        vesselVolumeMl: 3000,
-        targetWeightKg: 62,
-        weeklyPace: 0.5,
-        mealsPerDay: 3,
-        city: "Заокский",
-        locationLat: 54.735,
-        locationLng: 37.4006,
-        kitchenTools: DEFAULT_KITCHEN_TOOLS,
-        customKitchenTools: [],
-        updatedAt: new Date().toISOString(),
-      });
-    }
-
     // Orienteering price rows — approximate retail prices per pack, generated once.
     if (data.priceCatalog.length === 0) {
       const ingredientRows = data.ingredients.filter((item) => item.kosherStatus === "clean" && item.pricePer100 > 0);
@@ -157,38 +130,6 @@ async function runSeed() {
     }
   });
 
-  await seedStarterPlan();
-}
-
-async function seedStarterPlan() {
-  await mutate((data) => {
-    if (data.mealPlans.length > 0) return;
-    const profiles = data.profiles;
-    const profile = profiles[0];
-    const catalog = buildCatalogFromStore(data);
-    if (catalog.length === 0) return;
-    const targets = computeTargets(
-      profile
-        ? { sex: profile.sex, age: profile.age, heightCm: profile.heightCm, weightKg: profile.weightKg, activity: profile.activity, goal: profile.goal }
-        : { sex: "female", age: 34, heightCm: 168, weightKg: 66, activity: "medium", goal: "maintain" },
-    );
-    const start = todayISO();
-    const plan = buildWeekPlan(catalog, start, targets, {
-      tools: profile?.kitchenTools ?? DEFAULT_KITCHEN_TOOLS,
-      customTools: profile?.customKitchenTools ?? [],
-    });
-    for (const row of plan) {
-      data.mealPlans.push({
-        id: store.nextId(data, "mealPlans"),
-        planDate: row.date,
-        slot: row.slot,
-        recipeId: row.recipeId,
-        servings: row.servings,
-        note: null,
-        createdAt: new Date().toISOString(),
-      });
-    }
-  });
 }
 
 function buildCatalogFromStore(data: {

@@ -2,6 +2,7 @@ import { notFound } from "next/navigation";
 import RecipeForm from "@/components/RecipeForm";
 import { BackLink } from "@/components/ui";
 import { getIngredientsList, getProfile, getRecipeBySlug } from "@/lib/queries";
+import { requireSessionUserId } from "@/lib/session";
 
 export const dynamic = "force-dynamic";
 
@@ -10,11 +11,12 @@ export default async function EditRecipePage({
 }: {
   params: Promise<{ slug: string }>;
 }) {
+  const userId = await requireSessionUserId();
   const { slug } = await params;
   const [recipe, ingredients, profile] = await Promise.all([
     getRecipeBySlug(slug),
     getIngredientsList(),
-    getProfile(),
+    getProfile(userId),
   ]);
   if (!recipe) notFound();
 

@@ -1,12 +1,15 @@
-import { getProfile, saveProfile, getProfileRow } from "@/lib/queries";
+import { getProfile, saveProfile } from "@/lib/queries";
 import { DEFAULT_KITCHEN_TOOLS } from "@/lib/equipment";
+import { apiSessionUserId, unauthorizedResponse } from "@/lib/session";
 
 export const dynamic = "force-dynamic";
 
 const clamp = (value: number, min: number, max: number) => Math.min(Math.max(value, min), max);
 
 export async function GET() {
-  const profile = await getProfile();
+  const userId = await apiSessionUserId();
+  if (!userId) return unauthorizedResponse();
+  const profile = await getProfile(userId);
   return Response.json({ profile });
 }
 
@@ -34,8 +37,10 @@ export async function PUT(request: Request) {
   } catch {
     return Response.json({ error: "Некорректный JSON." }, { status: 400 });
   }
-  const profile = await getProfile();
-  const updates: Parameters<typeof saveProfile>[0] = {
+  const userId = await apiSessionUserId();
+  if (!userId) return unauthorizedResponse();
+  const profile = await getProfile(userId);
+  const updates: Parameters<typeof saveProfile>[1] = {
     name: (body.name ?? profile.name).trim().slice(0, 60) || "Хозяин кухни",
     sex: body.sex === "male" ? "male" : "female",
     age: Math.round(clamp(Number(body.age) || profile.age, 12, 100)),
@@ -77,6 +82,6 @@ export async function PUT(request: Request) {
           }))
       : profile.customKitchenTools,
   };
-  await saveProfile(updates);
+  await saveProfile(userId, updates);
   return Response.json({ ok: true });
 }

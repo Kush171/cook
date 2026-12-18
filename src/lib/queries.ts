@@ -6,6 +6,7 @@
  * - Local JSON file store otherwise — lets the app run without services
  */
 import { usePostgres } from "@/data/backend";
+import { findUserById } from "@/lib/users";
 
 export type {
   Profile,
@@ -53,125 +54,139 @@ export async function getIngredientsList() {
   return json.getIngredientsList();
 }
 
-export async function getProfile() {
+export async function getProfile(userId: number) {
+  // При первом заходе пользователя создаём свежий профиль под его аккаунт:
+  // имя берём из аккаунта, остальное — из дефолтов. Это гарантирует,
+  // что регистрация/первый вход не увидит чужих данных.
   if (usePostgres()) {
     const pg = await import("./pg/queries");
-    return pg.getProfile();
+    const row = await pg.getProfileRow(userId);
+    if (!row) {
+      const user = await findUserById(userId);
+      await pg.saveProfile(userId, { name: user?.name?.trim() || "Хозяин кухни" });
+    }
+    return pg.getProfile(userId);
   }
   const json = await import("./queries-json");
-  return json.getProfile();
+  const row = await json.getProfileRow(userId);
+  if (!row) {
+    const user = await findUserById(userId);
+    await json.saveProfile(userId, { name: user?.name?.trim() || "Хозяин кухни" });
+  }
+  return json.getProfile(userId);
 }
 
-export async function getDiaryEntries(date: string) {
+export async function getDiaryEntries(userId: number, date: string) {
   if (usePostgres()) {
     const pg = await import("./pg/queries");
-    return pg.getDiaryEntries(date);
+    return pg.getDiaryEntries(userId, date);
   }
   const json = await import("./queries-json");
-  return json.getDiaryEntries(date);
+  return json.getDiaryEntries(userId, date);
 }
 
-export async function getRecentDiaryDates(limit = 7) {
+export async function getRecentDiaryDates(userId: number, limit = 7) {
   if (usePostgres()) {
     const pg = await import("./pg/queries");
-    return pg.getRecentDiaryDates(limit);
+    return pg.getRecentDiaryDates(userId, limit);
   }
   const json = await import("./queries-json");
-  return json.getRecentDiaryDates(limit);
+  return json.getRecentDiaryDates(userId, limit);
 }
 
-export async function getPlanRows(from: string, to: string) {
+export async function getPlanRows(userId: number, from: string, to: string) {
   if (usePostgres()) {
     const pg = await import("./pg/queries");
-    return pg.getPlanRows(from, to);
+    return pg.getPlanRows(userId, from, to);
   }
   const json = await import("./queries-json");
-  return json.getPlanRows(from, to);
+  return json.getPlanRows(userId, from, to);
 }
 
-export async function setPlanCell(input: Parameters<typeof import("./queries-json")["setPlanCell"]>[0]) {
+export async function setPlanCell(userId: number, input: Parameters<typeof import("./queries-json")["setPlanCell"]>[1]) {
   if (usePostgres()) {
     const pg = await import("./pg/queries");
-    return pg.setPlanCell(input);
+    return pg.setPlanCell(userId, input);
   }
   const json = await import("./queries-json");
-  return json.setPlanCell(input);
+  return json.setPlanCell(userId, input);
 }
 
 export async function replacePlan(
+  userId: number,
   rows: Array<{ date: string; slot: string; recipeId: number; servings: number }>,
   from: string,
   to: string,
 ) {
   if (usePostgres()) {
     const pg = await import("./pg/queries");
-    return pg.replacePlan(rows, from, to);
+    return pg.replacePlan(userId, rows, from, to);
   }
   const json = await import("./queries-json");
-  return json.replacePlan(rows, from, to);
+  return json.replacePlan(userId, rows, from, to);
 }
 
-export async function getWater(date: string) {
+export async function getWater(userId: number, date: string) {
   if (usePostgres()) {
     const pg = await import("./pg/queries");
-    return pg.getWater(date);
+    return pg.getWater(userId, date);
   }
   const json = await import("./queries-json");
-  return json.getWater(date);
+  return json.getWater(userId, date);
 }
 
-export async function setWater(date: string, glasses: number) {
+export async function setWater(userId: number, date: string, glasses: number) {
   if (usePostgres()) {
     const pg = await import("./pg/queries");
-    return pg.setWater(date, glasses);
+    return pg.setWater(userId, date, glasses);
   }
   const json = await import("./queries-json");
-  return json.setWater(date, glasses);
+  return json.setWater(userId, date, glasses);
 }
 
-export async function getPantry() {
+export async function getPantry(userId: number) {
   if (usePostgres()) {
     const pg = await import("./pg/queries");
-    return pg.getPantry();
+    return pg.getPantry(userId);
   }
   const json = await import("./queries-json");
-  return json.getPantry();
+  return json.getPantry(userId);
 }
 
-export async function togglePantry(ingredientId: number, amountG: number | null) {
+export async function togglePantry(userId: number, ingredientId: number, amountG: number | null) {
   if (usePostgres()) {
     const pg = await import("./pg/queries");
-    return pg.togglePantry(ingredientId, amountG);
+    return pg.togglePantry(userId, ingredientId, amountG);
   }
   const json = await import("./queries-json");
-  return json.togglePantry(ingredientId, amountG);
+  return json.togglePantry(userId, ingredientId, amountG);
 }
 
-export async function addPantryMany(ingredientIds: number[]) {
+export async function addPantryMany(userId: number, ingredientIds: number[]) {
   if (usePostgres()) {
     const pg = await import("./pg/queries");
-    return pg.addPantryMany(ingredientIds);
+    return pg.addPantryMany(userId, ingredientIds);
   }
   const json = await import("./queries-json");
-  return json.addPantryMany(ingredientIds);
+  return json.addPantryMany(userId, ingredientIds);
 }
 
-export async function getWeightLogs(limit = 20) {
+export async function getWeightLogs(userId: number, limit = 20) {
   if (usePostgres()) {
     const pg = await import("./pg/queries");
-    return pg.getWeightLogs(limit);
+    return pg.getWeightLogs(userId, limit);
   }
   const json = await import("./queries-json");
-  return json.getWeightLogs(limit);
+  return json.getWeightLogs(userId, limit);
 }
 
-export async function logWeight(logDate: string, weightKg: number) {
+export async function logWeight(userId: number, logDate: string, weightKg: number) {
   if (usePostgres()) {
     const pg = await import("./pg/queries");
-    return pg.logWeight(logDate, weightKg);
+    return pg.logWeight(userId, logDate, weightKg);
   }
   const json = await import("./queries-json");
-  return json.logWeight(logDate, weightKg);
+  return json.logWeight(userId, logDate, weightKg);
 }
 
 export async function getPriceRows() {
@@ -215,42 +230,46 @@ export async function estimateRecipeCost(
   return json.estimateRecipeCost(items, preferredChain);
 }
 
-export async function getProfileRow() {
+export async function getProfileRow(userId: number) {
   if (usePostgres()) {
     const pg = await import("./pg/queries");
-    return pg.getProfileRow();
+    return pg.getProfileRow(userId);
   }
   const json = await import("./queries-json");
-  return json.getProfileRow();
+  return json.getProfileRow(userId);
 }
 
 export async function saveProfile(
-  input: Parameters<typeof import("./queries-json")["saveProfile"]>[0],
+  userId: number,
+  input: Parameters<typeof import("./queries-json")["saveProfile"]>[1],
 ) {
   if (usePostgres()) {
     const pg = await import("./pg/queries");
-    return pg.saveProfile(input);
+    return pg.saveProfile(userId, input);
   }
   const json = await import("./queries-json");
-  return json.saveProfile(input);
+  return json.saveProfile(userId, input);
 }
 
-export async function createDiaryEntry(input: Parameters<typeof import("./queries-json")["createDiaryEntry"]>[0]) {
+export async function createDiaryEntry(
+  userId: number,
+  input: Parameters<typeof import("./queries-json")["createDiaryEntry"]>[1],
+) {
   if (usePostgres()) {
     const pg = await import("./pg/queries");
-    return pg.createDiaryEntry(input);
+    return pg.createDiaryEntry(userId, input);
   }
   const json = await import("./queries-json");
-  return json.createDiaryEntry(input);
+  return json.createDiaryEntry(userId, input);
 }
 
-export async function deleteDiaryEntry(id: number) {
+export async function deleteDiaryEntry(userId: number, id: number) {
   if (usePostgres()) {
     const pg = await import("./pg/queries");
-    return pg.deleteDiaryEntry(id);
+    return pg.deleteDiaryEntry(userId, id);
   }
   const json = await import("./queries-json");
-  return json.deleteDiaryEntry(id);
+  return json.deleteDiaryEntry(userId, id);
 }
 
 export async function deleteRecipe(id: number) {

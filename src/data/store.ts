@@ -60,6 +60,7 @@ export type StoredRecipeIngredient = {
 
 export type StoredDiaryEntry = {
   id: number;
+  userId: number;
   entryDate: string;
   meal: string;
   eatenAt: string | null;
@@ -87,6 +88,7 @@ export type StoredPriceRow = {
 
 export type StoredMealPlan = {
   id: number;
+  userId: number;
   planDate: string;
   slot: string;
   recipeId: number;
@@ -97,14 +99,15 @@ export type StoredMealPlan = {
 
 export type StoredPantryItem = {
   id: number;
+  userId: number;
   ingredientId: number;
   amountG: number | null;
   createdAt: string;
 };
 
-export type StoredWeightLog = { id: number; logDate: string; weightKg: number; createdAt: string };
+export type StoredWeightLog = { id: number; userId: number; logDate: string; weightKg: number; createdAt: string };
 
-export type StoredWaterLog = { id: number; logDate: string; glasses: number; updatedAt: string };
+export type StoredWaterLog = { id: number; userId: number; logDate: string; glasses: number; updatedAt: string };
 
 export type StoredUser = {
   id: number;
@@ -129,6 +132,7 @@ export type StoredEmailVerification = {
 
 export type StoredProfile = {
   id: number;
+  userId: number;
   name: string;
   sex: string;
   age: number;

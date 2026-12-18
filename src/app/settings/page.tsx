@@ -1,27 +1,15 @@
-import { cookies } from "next/headers";
 import SettingsClient from "@/components/SettingsClient";
 import { KosherNote } from "@/components/ui";
-import { SESSION_COOKIE, verifySessionToken } from "@/lib/auth";
 import { databaseUrlHint } from "@/data/backend";
 import { getProfile } from "@/lib/queries";
 import { findUserById } from "@/lib/users";
+import { requireSessionUserId } from "@/lib/session";
 
 export const dynamic = "force-dynamic";
 
-async function getCurrentUser() {
-  try {
-    const jar = await cookies();
-    const token = jar.get(SESSION_COOKIE)?.value;
-    const session = verifySessionToken(token);
-    if (!session) return null;
-    return await findUserById(session.userId);
-  } catch {
-    return null;
-  }
-}
-
 export default async function SettingsPage() {
-  const [profile, user] = await Promise.all([getProfile(), getCurrentUser()]);
+  const userId = await requireSessionUserId();
+  const [profile, user] = await Promise.all([getProfile(userId), findUserById(userId)]);
   return (
     <div className="space-y-4">
       <SettingsClient

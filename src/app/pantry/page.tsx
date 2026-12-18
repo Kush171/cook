@@ -1,13 +1,15 @@
 import PantryClient from "@/components/PantryClient";
 import { matchPantry } from "@/lib/pantry";
 import { getCatalog, getIngredientsList, getPantry } from "@/lib/queries";
+import { requireSessionUserId } from "@/lib/session";
 
 export const dynamic = "force-dynamic";
 
 export default async function PantryPage() {
+  const userId = await requireSessionUserId();
   const [ingredients, pantry, catalog] = await Promise.all([
     getIngredientsList(),
-    getPantry(),
+    getPantry(userId),
     getCatalog(),
   ]);
   const matches = matchPantry(catalog, pantry, { limit: 40 });
